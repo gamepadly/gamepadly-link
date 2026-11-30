@@ -169,7 +169,7 @@ namespace GamepadlyLink
                             };
                             tray.ShowBalloonTip(
                                 2500,
-                                T("Gamepadly Link v2.0 已运行", "Gamepadly Link v2.0 Running"),
+                                T("Gamepadly Link v" + SecurityPolicy.AppVersion + " 已运行", "Gamepadly Link v" + SecurityPolicy.AppVersion + " Running"),
                                 T("4 声道事件驱动 WASAPI 桥接就绪 (127.0.0.1:5178)", "4-channel event-driven WASAPI bridge ready (127.0.0.1:5178)"),
                                 ToolTipIcon.Info
                             );

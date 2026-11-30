@@ -37,6 +37,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Dev
 
 ## Protocol & Security
 
-- Protocol specification: [`protocol/v2.md`](./protocol/v2.md)
+- Protocol specification: [`protocol/v1.md`](./protocol/v1.md)
 - Security model & reporting: [`SECURITY.md`](./SECURITY.md)
 - License: [`MIT`](./LICENSE)
