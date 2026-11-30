@@ -1,0 +1,42 @@
+# Gamepadly Link
+
+Open-source, lightweight Windows system-tray companion for **[Gamepadly](https://gamepadly.com)** that unlocks discrete **4-channel 48 kHz IEEE Float WASAPI audio haptics** (DualSense left/right voice coils + built-in controller speaker) without kernel drivers or runtime installers.
+
+> **Do I need Gamepadly Link?**
+> No for standard testing! Buttons, raw 0% deadzone stick drift, 360° circularity, PS5 Adaptive Triggers, Xbox Impulse Triggers, and Switch Pro HD Rumble all work directly in Chrome/Edge at [gamepadly.com](https://gamepadly.com) with **zero downloads**. Install Gamepadly Link only if you want USB **4-channel DualSense voice-coil haptics + built-in speaker audio**.
+
+## Key Properties
+
+- **Pure User-Mode WASAPI**: Zero kernel drivers, zero anti-cheat conflict, zero third-party GPL dependencies (MIT licensed).
+- **Event-Driven Low-Latency Renderer**: Uses `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` with a 70 ms backlog cap and hard `[-0.95, +0.95]` amplitude clamping to protect DualSense voice coils.
+- **Zero-Dependency Windows Binary**: Compiles directly against the Windows-native .NET Framework 4.x (`~35 KB`, no 70 MB runtime bundle).
+- **Hardened Loopback Security**:
+  - Binds strictly to `127.0.0.1:5178`.
+  - Enforces strict `Host` validation (`127.0.0.1:5178` / `localhost:5178`) against DNS rebinding.
+  - Rejects empty or non-whitelisted `Origin` headers (`403 Forbidden`); production builds only allow `https://gamepadly.com` and `https://www.gamepadly.com`.
+  - Requires a cryptographic session token from `POST /api/session` (custom header `X-Gamepadly-Client: web`) before opening `/ws/haptics` or invoking rate-limited `POST /api/open-sound-panel`.
+
+## Quick Setup (Windows 10 / 11)
+
+1. Connect your **PS5 DualSense / DualSense Edge** over **USB-C**.
+2. Keep your PC speakers/headphones as the Windows **Default Device**, then open Windows Sound Control Panel (`mmsys.cpl`) → select `Speakers (DualSense Wireless Controller)` → **Configure** → **Quadraphonic (4-channel)** → check **Full-range speakers**.
+3. Run `GamepadlyLink.exe` from the [Latest Release](https://github.com/gamepadly/gamepadly-link/releases/latest) (or build from source below).
+4. Visit [gamepadly.com/ps5-controller-tester](https://gamepadly.com/ps5-controller-tester) or [gamepadly.com/companion](https://gamepadly.com/companion) and click **Connect 4-Channel Haptics**.
+
+## Build From Source
+
+No external SDK install required on Windows 10/11:
+
+```powershell
+# Production build (strictly allows https://gamepadly.com & https://www.gamepadly.com)
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+# Local development build (also allows http://127.0.0.1:5173 & http://localhost:5173)
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Dev
+```
+
+## Protocol & Security
+
+- Protocol specification: [`protocol/v2.md`](./protocol/v2.md)
+- Security model & reporting: [`SECURITY.md`](./SECURITY.md)
+- License: [`MIT`](./LICENSE)
