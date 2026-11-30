@@ -21,7 +21,7 @@ Open-source, lightweight Windows system-tray companion for **[Gamepadly](https:/
 1. Connect your **PS5 DualSense / DualSense Edge** over **USB-C**.
 2. Keep your PC speakers/headphones as the Windows **Default Device**, then open Windows Sound Control Panel (`mmsys.cpl`) → select `Speakers (DualSense Wireless Controller)` → **Configure** → **Quadraphonic (4-channel)** → check **Full-range speakers**.
 3. Run `GamepadlyLink.exe` from the [Latest Release](https://github.com/gamepadly/gamepadly-link/releases/latest) (or build from source below).
-4. Visit [gamepadly.com/ps5-controller-tester](https://gamepadly.com/ps5-controller-tester) or [gamepadly.com/companion](https://gamepadly.com/companion) and click **Connect 4-Channel Haptics**.
+4. Visit [gamepadly.com/ps5-controller-tester](https://gamepadly.com/ps5-controller-tester) or [gamepadly.com/link](https://gamepadly.com/link) and click **Connect Gamepadly Link**.
 
 ## Build From Source
 

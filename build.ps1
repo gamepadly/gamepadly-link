@@ -14,6 +14,7 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 $exeName = if ($Dev) { "GamepadlyLink-dev.exe" } else { "GamepadlyLink.exe" }
 $outExe = Join-Path $distDir $exeName
+$iconPath = Join-Path $root "assets\gamepadly-link.ico"
 $sources = Get-ChildItem (Join-Path $root "src") -Filter *.cs | Sort-Object Name | ForEach-Object { $_.FullName }
 
 $flags = @(
@@ -21,6 +22,8 @@ $flags = @(
   "/optimize+",
   "/target:winexe",
   "/platform:anycpu",
+  "/win32icon:$iconPath",
+  "/resource:$iconPath,gamepadly-link.ico",
   "/r:System.Windows.Forms.dll",
   "/r:System.Drawing.dll",
   "/out:$outExe"

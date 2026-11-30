@@ -1,8 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -15,34 +16,29 @@ namespace GamepadlyLink
 
         private static string T(string zh, string en) { return IsZh ? zh : en; }
 
-        private static Icon CreateAppIcon(out IntPtr rawHandle)
+        private static Icon LoadBrandTrayIcon()
         {
-            using (var bmp = new Bitmap(32, 32))
-            using (var g = Graphics.FromImage(bmp))
+            try
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-
-                // Minimal Apple-style dark rounded icon with #007AFF pulse accent
-                using (var bgBrush = new SolidBrush(Color.FromArgb(28, 28, 30)))
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream stream = asm.GetManifestResourceStream("gamepadly-link.ico"))
                 {
-                    g.FillEllipse(bgBrush, 1, 1, 30, 30);
-                }
-
-                using (var pen = new Pen(Color.FromArgb(10, 132, 255), 2.5f))
-                {
-                    pen.StartCap = LineCap.Round;
-                    pen.EndCap = LineCap.Round;
-                    g.DrawLines(pen, new[]
+                    if (stream != null)
                     {
-                        new Point(6, 17), new Point(10, 17), new Point(13, 9),
-                        new Point(16, 23), new Point(19, 12), new Point(22, 17), new Point(26, 17)
-                    });
+                        return new Icon(stream, SystemInformation.SmallIconSize);
+                    }
                 }
-
-                rawHandle = bmp.GetHicon();
-                return Icon.FromHandle(rawHandle);
             }
+            catch { }
+
+            try
+            {
+                Icon assoc = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (assoc != null) return assoc;
+            }
+            catch { }
+
+            return SystemIcons.Application;
         }
 
         private static void OpenUrl(string url)
@@ -101,9 +97,9 @@ namespace GamepadlyLink
                     {
                         OpenUrl(IsZh ? "https://gamepadly.com/zh/ps5-controller-tester" : "https://gamepadly.com/ps5-controller-tester");
                     });
-                    var openCompanion = new ToolStripMenuItem(T("打开 4 声道触觉调试页", "Open 4-Channel Haptics Hub"), null, (s, e) =>
+                    var openLinkHub = new ToolStripMenuItem(T("打开 4 声道触觉调试页", "Open 4-Channel Haptics Hub"), null, (s, e) =>
                     {
-                        OpenUrl(IsZh ? "https://gamepadly.com/zh/companion" : "https://gamepadly.com/companion");
+                        OpenUrl(IsZh ? "https://gamepadly.com/zh/link" : "https://gamepadly.com/link");
                     });
                     var openSound = new ToolStripMenuItem(T("打开 Windows 声音面板 (设置四声道)", "Open Windows Sound Panel (Quadraphonic)"), null, (s, e) =>
                     {
@@ -118,7 +114,7 @@ namespace GamepadlyLink
                     menu.Items.Add(statusItem);
                     menu.Items.Add(new ToolStripSeparator());
                     menu.Items.Add(openTester);
-                    menu.Items.Add(openCompanion);
+                    menu.Items.Add(openLinkHub);
                     menu.Items.Add(openSound);
                     menu.Items.Add(new ToolStripSeparator());
                     menu.Items.Add(exitItem);
@@ -153,34 +149,26 @@ namespace GamepadlyLink
                         }
                     };
 
-                    IntPtr rawIconHandle;
-                    using (var icon = CreateAppIcon(out rawIconHandle))
+                    using (var icon = LoadBrandTrayIcon())
                     using (var tray = new NotifyIcon())
                     {
-                        try
+                        tray.Icon = icon;
+                        tray.Text = T("Gamepadly Link — 4 声道 WASAPI 触觉伴侣", "Gamepadly Link — 4ch WASAPI Haptics Companion");
+                        tray.ContextMenuStrip = menu;
+                        tray.Visible = true;
+                        tray.DoubleClick += (s, e) =>
                         {
-                            tray.Icon = icon;
-                            tray.Text = T("Gamepadly Link — 4 声道 WASAPI 触觉伴侣", "Gamepadly Link — 4ch WASAPI Haptics Companion");
-                            tray.ContextMenuStrip = menu;
-                            tray.Visible = true;
-                            tray.DoubleClick += (s, e) =>
-                            {
-                                OpenUrl(IsZh ? "https://gamepadly.com/zh/companion" : "https://gamepadly.com/companion");
-                            };
-                            tray.ShowBalloonTip(
-                                2500,
-                                T("Gamepadly Link v" + SecurityPolicy.AppVersion + " 已运行", "Gamepadly Link v" + SecurityPolicy.AppVersion + " Running"),
-                                T("4 声道事件驱动 WASAPI 桥接就绪 (127.0.0.1:5178)", "4-channel event-driven WASAPI bridge ready (127.0.0.1:5178)"),
-                                ToolTipIcon.Info
-                            );
+                            OpenUrl(IsZh ? "https://gamepadly.com/zh/link" : "https://gamepadly.com/link");
+                        };
+                        tray.ShowBalloonTip(
+                            2500,
+                            T("Gamepadly Link v" + SecurityPolicy.AppVersion + " 已运行", "Gamepadly Link v" + SecurityPolicy.AppVersion + " Running"),
+                            T("4 声道事件驱动 WASAPI 桥接就绪 (127.0.0.1:5178)", "4-channel event-driven WASAPI bridge ready (127.0.0.1:5178)"),
+                            ToolTipIcon.Info
+                        );
 
-                            Application.Run();
-                            tray.Visible = false;
-                        }
-                        finally
-                        {
-                            if (rawIconHandle != IntPtr.Zero) NativeWin32.DestroyIcon(rawIconHandle);
-                        }
+                        Application.Run();
+                        tray.Visible = false;
                     }
                 }
             }
