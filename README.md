@@ -9,7 +9,7 @@ Open-source, lightweight Windows system-tray companion for **[Gamepadly](https:/
 
 - **Pure User-Mode WASAPI**: Zero kernel drivers, zero anti-cheat conflict, zero third-party GPL dependencies (MIT licensed).
 - **Event-Driven Low-Latency Renderer**: Uses `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` with a 70 ms backlog cap and hard `[-0.95, +0.95]` amplitude clamping to protect DualSense voice coils.
-- **Zero-Dependency Windows Binary**: Compiles directly against the Windows-native .NET Framework 4.x (`~35 KB`, no 70 MB runtime bundle).
+- **Zero-Dependency Windows Binary**: Compiles directly against the Windows-native .NET Framework 4.x (`< 1 MB`, no heavy runtime bundle).
 - **Hardened Loopback Security**:
   - Binds strictly to `127.0.0.1:5178`.
   - Enforces strict `Host` validation (`127.0.0.1:5178` / `localhost:5178`) against DNS rebinding.
