@@ -28,6 +28,9 @@ namespace GamepadlyLink
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+
         public static void SafeReleaseCom(object comObj)
         {
             if (comObj != null && Marshal.IsComObject(comObj))
