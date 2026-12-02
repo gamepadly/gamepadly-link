@@ -6,6 +6,7 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace GamepadlyLink
 {
@@ -15,9 +16,18 @@ namespace GamepadlyLink
         ExitCurrentProcess
     }
 
+    internal enum ProtocolLaunchAction
+    {
+        None,
+        Invalid,
+        StartSilent,
+        OpenPanel
+    }
+
     internal static class InstallManager
     {
         public const string AppUserModelId = "Gamepadly.Link";
+        public const string ProtocolScheme = "gamepadly-link";
         public const string SingleInstanceMutexName = "Global\\GamepadlyLink_v2_SingleInstance";
         public const string ShutdownEventName = "Local\\GamepadlyLink_v2_Shutdown";
         public const string ShowUiEventName = "Local\\GamepadlyLink_v2_ShowUi";
@@ -148,6 +158,88 @@ namespace GamepadlyLink
             return "";
         }
 
+        public static ProtocolLaunchAction ParseProtocolUri(string rawUri)
+        {
+            if (string.IsNullOrWhiteSpace(rawUri)) return ProtocolLaunchAction.Invalid;
+            string s = rawUri.Trim();
+            if (s.Length > 64) return ProtocolLaunchAction.Invalid;
+
+            // Strictly disallow query params, fragments, or unexpected characters
+            if (s.IndexOf('?') >= 0 || s.IndexOf('#') >= 0 || s.IndexOf(' ') >= 0)
+            {
+                return ProtocolLaunchAction.Invalid;
+            }
+
+            string prefix = ProtocolScheme + "://";
+            if (!s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return ProtocolLaunchAction.Invalid;
+            }
+
+            string rest = s.Substring(prefix.Length).TrimEnd('/').ToLowerInvariant();
+            if (rest.Length == 0 || rest == "start" || rest == "launch")
+            {
+                return ProtocolLaunchAction.StartSilent;
+            }
+            if (rest == "open")
+            {
+                return ProtocolLaunchAction.OpenPanel;
+            }
+            return ProtocolLaunchAction.Invalid;
+        }
+
+        /// <summary>
+        /// Registers the user-scope custom URI protocol HKCU\Software\Classes\gamepadly-link (zero admin rights)
+        /// pointing to the fixed canonical executable so gamepadly.com can wake up Link on demand.
+        /// </summary>
+        public static void EnsureUriProtocolRegistration(string targetExe)
+        {
+#if DEV_ORIGINS
+            return;
+#else
+            if (string.IsNullOrWhiteSpace(targetExe)) return;
+            try
+            {
+                string keyPath = @"Software\Classes\" + ProtocolScheme;
+                using (RegistryKey root = Registry.CurrentUser.CreateSubKey(keyPath))
+                {
+                    if (root == null) return;
+                    root.SetValue("", "URL:Gamepadly Link Protocol", RegistryValueKind.String);
+                    root.SetValue("URL Protocol", "", RegistryValueKind.String);
+
+                    using (RegistryKey iconKey = root.CreateSubKey("DefaultIcon"))
+                    {
+                        if (iconKey != null)
+                        {
+                            iconKey.SetValue("", "\"" + targetExe + "\",0", RegistryValueKind.String);
+                        }
+                    }
+
+                    using (RegistryKey cmdKey = root.CreateSubKey(@"shell\open\command"))
+                    {
+                        if (cmdKey != null)
+                        {
+                            cmdKey.SetValue("", "\"" + targetExe + "\" --uri \"%1\"", RegistryValueKind.String);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort protocol registration; never block startup
+            }
+#endif
+        }
+
+        public static void EnsureDesktopIntegrations(string canonicalExe)
+        {
+#if !DEV_ORIGINS
+            if (string.IsNullOrWhiteSpace(canonicalExe)) return;
+            EnsureStartMenuShortcut(canonicalExe);
+            EnsureUriProtocolRegistration(canonicalExe);
+#endif
+        }
+
         public static bool IsAnotherInstanceRunning()
         {
             bool createdNew;
@@ -250,7 +342,7 @@ namespace GamepadlyLink
             }
             if (PathsEqual(currentExe, canonicalExe))
             {
-                EnsureStartMenuShortcut(canonicalExe);
+                EnsureDesktopIntegrations(canonicalExe);
                 return RelocationOutcome.ContinueHere;
             }
 
@@ -293,7 +385,7 @@ namespace GamepadlyLink
                         return RelocationOutcome.ContinueHere;
                     }
 
-                    EnsureStartMenuShortcut(canonicalExe);
+                    EnsureDesktopIntegrations(canonicalExe);
 
                     string relaunchArgs = "--no-relocate --wait-pid=" + Process.GetCurrentProcess().Id;
                     if (canonicalExists) relaunchArgs += " --updated";
@@ -303,7 +395,7 @@ namespace GamepadlyLink
                 else
                 {
                     // Canonical exe already exists and is same or newer version
-                    EnsureStartMenuShortcut(canonicalExe);
+                    EnsureDesktopIntegrations(canonicalExe);
                     if (IsAnotherInstanceRunning())
                     {
                         if (!TrySignalShowUi())

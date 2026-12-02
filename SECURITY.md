@@ -16,6 +16,10 @@ Mandatory security controls enforced in `src/SecurityPolicy.cs` and `src/LocalBr
    - The only outbound network requests Gamepadly Link ever makes are optional GitHub Release update checks (`https://github.com/gamepadly/gamepadly-link/releases/latest` with fallback to `https://api.github.com/repos/gamepadly/gamepadly-link/releases/latest`), which can be disabled from the control panel (**Auto-check Updates**).
    - Automatic update installation requires explicit user confirmation and enforces TLS 1.2+, a strict HTTPS host allowlist (`github.com` and `*.githubusercontent.com`) validated on every redirect hop (max 5 redirects, 10 MB binary cap), PE header check, and mandatory constant-time **SHA-256 verification** against the release's `SHA256SUMS.txt` before performing an atomic in-place file swap.
    - No telemetry, crash reporting, or third-party analytics endpoints exist.
+8. **Restricted Custom URI Protocol (`gamepadly-link://`)**:
+   - Production installs register a user-scope handler under `HKCU\Software\Classes\gamepadly-link` (requiring zero elevated privileges) pointing to the canonical `%LocalAppData%\Gamepadly\Link\GamepadlyLink.exe`.
+   - `--uri` strictly allowlists parameterless actions (`gamepadly-link://start`, `gamepadly-link://launch`, `gamepadly-link://open`) and rejects query strings, fragments, or unknown paths; no URI content is ever passed to shell APIs, file paths, or network calls.
+   - Launching via `gamepadly-link://start` starts the loopback bridge silently in the tray while keeping all `Host`, non-empty `Origin`, and cryptographic session-token protections fully enforced.
 
 ## Reporting a Vulnerability
 

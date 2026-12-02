@@ -63,6 +63,8 @@ namespace GamepadlyLink
             int waitPid = 0;
             string renderPreviewPath = null;
             string renderPreviewLang = "en";
+            bool hasUriArg = false;
+            string rawUriArg = null;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -87,6 +89,19 @@ namespace GamepadlyLink
                 {
                     renderPreviewLang = arg.Substring("--lang=".Length).Trim();
                 }
+                else if (arg.Equals("--uri", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUriArg = true;
+                    if (i + 1 < args.Length)
+                    {
+                        rawUriArg = args[++i];
+                    }
+                }
+                else if (arg.StartsWith("--uri=", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUriArg = true;
+                    rawUriArg = arg.Substring("--uri=".Length).Trim('"');
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(renderPreviewPath))
@@ -94,6 +109,17 @@ namespace GamepadlyLink
                 bool previewZh = renderPreviewLang.Equals("zh", StringComparison.OrdinalIgnoreCase);
                 TrayPopoverRenderer.RenderPreviewPng(renderPreviewPath, previewZh);
                 return;
+            }
+
+            ProtocolLaunchAction uriAction = ProtocolLaunchAction.None;
+            if (hasUriArg)
+            {
+                uriAction = InstallManager.ParseProtocolUri(rawUriArg);
+                if (uriAction == ProtocolLaunchAction.Invalid)
+                {
+                    // Strictly reject unknown or malformed protocol arguments
+                    return;
+                }
             }
 
             if (!headless)
@@ -112,6 +138,11 @@ namespace GamepadlyLink
             }
 
             string currentExePath = InstallManager.NormalizePath(Application.ExecutablePath);
+            if (!headless && !portable && InstallManager.PathsEqual(currentExePath, InstallManager.CanonicalExePath))
+            {
+                // Ensures protocol & Start Menu shortcut are also registered immediately after in-place auto-update
+                InstallManager.EnsureDesktopIntegrations(currentExePath);
+            }
             InstallManager.CleanupStaleUpdateFilesAsync(currentExePath, waitPid);
 
             string stagedUpdateToApply = null;
@@ -133,6 +164,11 @@ namespace GamepadlyLink
 
                 if (!hasMutex)
                 {
+                    if (uriAction == ProtocolLaunchAction.StartSilent)
+                    {
+                        // Already running on 127.0.0.1:5178 — exit silently without stealing browser focus
+                        return;
+                    }
                     if (!headless && !InstallManager.TrySignalShowUi())
                     {
                         MessageBox.Show(
@@ -578,7 +614,11 @@ namespace GamepadlyLink
                                         );
                                     }
 
-                                    popover.ShowNearTray();
+                                    // Silent background start when awakened by gamepadly-link://start so browser keeps focus
+                                    if (uriAction != ProtocolLaunchAction.StartSilent)
+                                    {
+                                        popover.ShowNearTray();
+                                    }
 
                                     if (settings.AutoCheckUpdates && !justUpdated)
                                     {
