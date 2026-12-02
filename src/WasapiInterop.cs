@@ -28,8 +28,53 @@ namespace GamepadlyLink
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+
+        public static void EnableDpiAwareness()
+        {
+            // Try Per-Monitor v2 (-4) on Windows 10 1703+, fallback to System DPI aware
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch { }
+            try { SetProcessDPIAware(); } catch { }
+        }
+
+        public static void ApplyWin11RoundedWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                // DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2)
+                int cornerPref = 2;
+                DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
+            }
+            catch { }
+            try
+            {
+                // DWMWA_BORDER_COLOR (34) = #E5E5EA in COLORREF (0x00BBGGRR)
+                int borderBgr = 0x00EAE5E5;
+                DwmSetWindowAttribute(hwnd, 34, ref borderBgr, sizeof(int));
+            }
+            catch { }
+        }
 
         public static void SafeReleaseCom(object comObj)
         {

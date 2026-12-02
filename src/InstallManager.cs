@@ -20,6 +20,7 @@ namespace GamepadlyLink
         public const string AppUserModelId = "Gamepadly.Link";
         public const string SingleInstanceMutexName = "Global\\GamepadlyLink_v2_SingleInstance";
         public const string ShutdownEventName = "Local\\GamepadlyLink_v2_Shutdown";
+        public const string ShowUiEventName = "Local\\GamepadlyLink_v2_ShowUi";
 
         public static string AppDataDir
         {
@@ -179,6 +180,22 @@ namespace GamepadlyLink
             }
         }
 
+        public static bool TrySignalShowUi()
+        {
+            try
+            {
+                using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ShowUiEventName))
+                {
+                    ev.Set();
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>
         /// Signals a running v0.2.0+ instance to gracefully shut down and waits for the mutex to release.
         /// Returns true if no instance is running afterward; false if an older or busy instance is still holding the mutex.
@@ -289,15 +306,18 @@ namespace GamepadlyLink
                     EnsureStartMenuShortcut(canonicalExe);
                     if (IsAnotherInstanceRunning())
                     {
-                        MessageBox.Show(
-                            settings.T(
-                                "Gamepadly Link 已在系统托盘运行中（127.0.0.1:5178）。",
-                                "Gamepadly Link is already running in the system tray (127.0.0.1:5178)."
-                            ),
-                            "Gamepadly Link",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information
-                        );
+                        if (!TrySignalShowUi())
+                        {
+                            MessageBox.Show(
+                                settings.T(
+                                    "Gamepadly Link 已在系统托盘运行中（127.0.0.1:5178）。",
+                                    "Gamepadly Link is already running in the system tray (127.0.0.1:5178)."
+                                ),
+                                "Gamepadly Link",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information
+                            );
+                        }
                         return RelocationOutcome.ExitCurrentProcess;
                     }
 
