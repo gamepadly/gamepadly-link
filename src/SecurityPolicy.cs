@@ -32,7 +32,7 @@ namespace GamepadlyLink
     internal sealed class SecurityPolicy
     {
         public const string ProtocolVersion = "1";
-        public const string AppVersion = "0.3.0";
+        public const string AppVersion = "0.3.1";
 
         private readonly int _port;
         private readonly object _tokenLock = new object();

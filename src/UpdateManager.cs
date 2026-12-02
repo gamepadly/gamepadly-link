@@ -30,9 +30,11 @@ namespace GamepadlyLink
         public const string ReleasesPageUrl = "https://github.com/gamepadly/gamepadly-link/releases/latest";
         private const string LatestReleaseApiUrl = "https://api.github.com/repos/gamepadly/gamepadly-link/releases/latest";
         private const string ExpectedRepoPrefix = "https://github.com/gamepadly/gamepadly-link/";
+        private const string ExpectedTagPrefix = "https://github.com/gamepadly/gamepadly-link/releases/tag/";
         private const string ExeAssetName = "GamepadlyLink.exe";
         private const string ChecksumsAssetName = "SHA256SUMS.txt";
         private const int MaxRedirects = 5;
+        private const int MaxNetworkAttempts = 3;
         private const int MaxApiBytes = 512 * 1024;
         private const int MaxChecksumsBytes = 64 * 1024;
         private const int MaxBinaryBytes = 10 * 1024 * 1024;
@@ -69,6 +71,116 @@ namespace GamepadlyLink
         public static UpdateCheckResult CheckForUpdate()
         {
             EnsureModernTls();
+
+            // Primary: lightweight 302 redirect on github.com/releases/latest (immune to 60/hr api.github.com IP rate limits)
+            UpdateCheckResult redirectRes = CheckViaReleasesRedirect();
+            if (redirectRes.Success)
+            {
+                return redirectRes;
+            }
+
+            // Fallback: GitHub REST API /releases/latest
+            UpdateCheckResult apiRes = CheckViaGitHubApi();
+            if (apiRes.Success)
+            {
+                return apiRes;
+            }
+
+            if (string.IsNullOrEmpty(apiRes.ErrorMessage))
+            {
+                apiRes.ErrorMessage = redirectRes.ErrorMessage;
+            }
+            return apiRes;
+        }
+
+        private static UpdateCheckResult CheckViaReleasesRedirect()
+        {
+            var result = new UpdateCheckResult();
+            Exception lastEx = null;
+
+            for (int attempt = 1; attempt <= MaxNetworkAttempts; attempt++)
+            {
+                try
+                {
+                    Uri startUri = new Uri(ReleasesPageUrl);
+                    var req = (HttpWebRequest)WebRequest.Create(startUri);
+                    req.Method = "GET";
+                    req.UserAgent = "GamepadlyLink/" + SecurityPolicy.AppVersion;
+                    req.AllowAutoRedirect = false;
+                    req.Timeout = 10000;
+                    req.ReadWriteTimeout = 10000;
+
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308)
+                        {
+                            result.ErrorMessage = "Unexpected status from releases/latest: HTTP " + code;
+                            return result;
+                        }
+
+                        string loc = resp.Headers["Location"];
+                        Uri targetUri;
+                        if (string.IsNullOrWhiteSpace(loc) || !Uri.TryCreate(startUri, loc, out targetUri) || !IsAllowedDownloadUri(targetUri))
+                        {
+                            result.ErrorMessage = "Invalid release redirect target.";
+                            return result;
+                        }
+
+                        string fullUrl = targetUri.AbsoluteUri;
+                        if (!fullUrl.StartsWith(ExpectedTagPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.ErrorMessage = "No published release tag found.";
+                            return result;
+                        }
+
+                        string tagSegment = fullUrl.Substring(ExpectedTagPrefix.Length);
+                        int cut = tagSegment.IndexOfAny(new[] { '/', '?', '#' });
+                        if (cut >= 0) tagSegment = tagSegment.Substring(0, cut);
+                        string tagName = Uri.UnescapeDataString(tagSegment).Trim();
+
+                        int maj, min, pat;
+                        if (!InstallManager.TryParseSemVer(tagName, out maj, out min, out pat))
+                        {
+                            result.ErrorMessage = "Unexpected release version tag: " + tagName;
+                            return result;
+                        }
+
+                        string normalizedVersion = maj + "." + min + "." + pat;
+                        string escapedTag = Uri.EscapeDataString(tagName);
+                        string downloadBase = ExpectedRepoPrefix + "releases/download/" + escapedTag + "/";
+
+                        result.Success = true;
+                        result.Release = new ReleaseInfo
+                        {
+                            Version = normalizedVersion,
+                            TagName = tagName,
+                            HtmlUrl = ExpectedTagPrefix + escapedTag,
+                            ExeDownloadUrl = downloadBase + ExeAssetName,
+                            ChecksumsDownloadUrl = downloadBase + ChecksumsAssetName
+                        };
+                        result.UpdateAvailable = InstallManager.CompareVersions(normalizedVersion, SecurityPolicy.AppVersion) > 0;
+                        return result;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    if (attempt < MaxNetworkAttempts && IsTransientNetworkError(ex))
+                    {
+                        System.Threading.Thread.Sleep(600 * attempt);
+                        continue;
+                    }
+                    break;
+                }
+            }
+
+            result.ErrorMessage = lastEx != null ? lastEx.Message : "Release redirect check failed.";
+            return result;
+        }
+
+        private static UpdateCheckResult CheckViaGitHubApi()
+        {
             var result = new UpdateCheckResult();
             try
             {
@@ -290,21 +402,68 @@ namespace GamepadlyLink
             return "";
         }
 
+        private static bool IsTransientNetworkError(Exception ex)
+        {
+            if (ex is IOException) return true;
+            var wex = ex as WebException;
+            if (wex == null) return false;
+            var resp = wex.Response as HttpWebResponse;
+            if (resp != null)
+            {
+                int code = (int)resp.StatusCode;
+                return code == 429 || code >= 500;
+            }
+            return true;
+        }
+
         private static byte[] DownloadBytesStrict(string startUrl, bool isApi, int timeoutMs, int maxBytes)
         {
-            using (var ms = new MemoryStream())
+            for (int attempt = 1; attempt <= MaxNetworkAttempts; attempt++)
             {
-                ExecuteStrictGet(startUrl, isApi, timeoutMs, maxBytes, ms);
-                return ms.ToArray();
+                try
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        ExecuteStrictGet(startUrl, isApi, timeoutMs, maxBytes, ms);
+                        return ms.ToArray();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (attempt < MaxNetworkAttempts && IsTransientNetworkError(ex))
+                    {
+                        System.Threading.Thread.Sleep(600 * attempt);
+                        continue;
+                    }
+                    throw;
+                }
             }
+            throw new InvalidOperationException("Download failed.");
         }
 
         private static void DownloadToFileStrict(string startUrl, string destPath, int timeoutMs, int maxBytes)
         {
-            using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            for (int attempt = 1; attempt <= MaxNetworkAttempts; attempt++)
             {
-                ExecuteStrictGet(startUrl, false, timeoutMs, maxBytes, fs);
-                fs.Flush();
+                try
+                {
+                    using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        ExecuteStrictGet(startUrl, false, timeoutMs, maxBytes, fs);
+                        fs.Flush();
+                    }
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    SafeDelete(destPath);
+                    if (attempt < MaxNetworkAttempts && IsTransientNetworkError(ex))
+                    {
+                        System.Threading.Thread.Sleep(600 * attempt);
+                        continue;
+                    }
+                    throw;
+                }
             }
         }
 

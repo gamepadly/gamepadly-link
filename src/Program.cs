@@ -50,33 +50,6 @@ namespace GamepadlyLink
             return text.Length <= 63 ? text : text.Substring(0, 63);
         }
 
-        private static string FormatDualSenseStatus(AppSettings settings)
-        {
-            try
-            {
-                var ds = WasapiHelper.SelectEndpoint("");
-                if (ds == null)
-                {
-                    return settings.T("未检测到 DualSense USB 音频设备", "No DualSense USB audio device found");
-                }
-                if (ds.Channels >= 4)
-                {
-                    return string.Format(
-                        settings.T("已就绪 ({0}ch · {1}Hz): {2}", "Ready ({0}ch · {1}Hz): {2}"),
-                        ds.Channels, ds.SampleRate, ds.Name
-                    );
-                }
-                return string.Format(
-                    settings.T("当前仅 {0}ch 立体声 — 请在声音面板改为四声道", "Stereo ({0}ch) — Set Quadraphonic in Sound Panel"),
-                    ds.Channels
-                );
-            }
-            catch
-            {
-                return settings.T("音频设备枚举异常", "Audio endpoint enumeration failed");
-            }
-        }
-
         [STAThread]
         public static void Main(string[] args)
         {
@@ -151,7 +124,6 @@ namespace GamepadlyLink
                 bool hasMutex = false;
                 try
                 {
-                    // Brief wait allows seamless handoff when relaunching right after an in-place update
                     hasMutex = mutex.WaitOne(waitPid > 0 ? 3000 : 0, false);
                 }
                 catch (AbandonedMutexException)
@@ -252,55 +224,11 @@ namespace GamepadlyLink
                             ipcWatcher.IsBackground = true;
                             ipcWatcher.Start();
 
-                            var menu = new ContextMenuStrip();
-                            var boldFont = new Font(menu.Font, FontStyle.Bold);
-                            var regularFont = menu.Font;
-
 #if DEV_ORIGINS
                             const bool isDevBuild = true;
-                            string versionLabel = "Gamepadly Link v" + SecurityPolicy.AppVersion + " [Dev] (127.0.0.1:5178)";
 #else
                             const bool isDevBuild = false;
-                            string versionLabel = "Gamepadly Link v" + SecurityPolicy.AppVersion + " (127.0.0.1:5178)";
 #endif
-
-                            var titleItem = new ToolStripMenuItem(versionLabel) { Enabled = false };
-                            var statusItem = new ToolStripMenuItem("") { Enabled = false };
-                            var showPanelItem = new ToolStripMenuItem("") { Font = boldFont };
-                            var openTester = new ToolStripMenuItem("");
-                            var openLinkHub = new ToolStripMenuItem("");
-                            var openSound = new ToolStripMenuItem("");
-
-                            var updateItem = new ToolStripMenuItem("");
-                            var autoCheckItem = new ToolStripMenuItem("")
-                            {
-                                CheckOnClick = true,
-                                Checked = settings.AutoCheckUpdates
-                            };
-
-                            var langMenu = new ToolStripMenuItem("");
-                            var langAutoItem = new ToolStripMenuItem("");
-                            var langZhItem = new ToolStripMenuItem("简体中文");
-                            var langEnItem = new ToolStripMenuItem("English");
-                            langMenu.DropDownItems.Add(langAutoItem);
-                            langMenu.DropDownItems.Add(langZhItem);
-                            langMenu.DropDownItems.Add(langEnItem);
-
-                            var exitItem = new ToolStripMenuItem("");
-
-                            menu.Items.Add(titleItem);
-                            menu.Items.Add(statusItem);
-                            menu.Items.Add(new ToolStripSeparator());
-                            menu.Items.Add(showPanelItem);
-                            menu.Items.Add(openTester);
-                            menu.Items.Add(openLinkHub);
-                            menu.Items.Add(openSound);
-                            menu.Items.Add(new ToolStripSeparator());
-                            menu.Items.Add(updateItem);
-                            menu.Items.Add(autoCheckItem);
-                            menu.Items.Add(langMenu);
-                            menu.Items.Add(new ToolStripSeparator());
-                            menu.Items.Add(exitItem);
 
                             Func<PopoverViewState> buildPopoverState = () =>
                             {
@@ -326,66 +254,25 @@ namespace GamepadlyLink
                             using (var icon = LoadBrandTrayIcon())
                             using (var tray = new NotifyIcon())
                             using (var langPickerPopup = new ContextMenuStrip())
-                            using (boldFont)
                             {
-                                Action refreshUpdateUi = () =>
+                                var popLangAuto = new ToolStripMenuItem("");
+                                var popLangZh = new ToolStripMenuItem("简体中文");
+                                var popLangEn = new ToolStripMenuItem("English");
+                                langPickerPopup.Items.Add(popLangAuto);
+                                langPickerPopup.Items.Add(popLangZh);
+                                langPickerPopup.Items.Add(popLangEn);
+
+                                Action refreshUi = () =>
                                 {
-                                    if (updateState == PopoverUpdateState.Checking)
-                                    {
-                                        updateItem.Text = settings.T("正在检查更新…", "Checking for updates…");
-                                        updateItem.Enabled = false;
-                                        updateItem.Font = regularFont;
-                                    }
-                                    else if (updateState == PopoverUpdateState.Downloading && availableRelease != null)
-                                    {
-                                        updateItem.Text = string.Format(
-                                            settings.T("正在下载并校验 v{0}…", "Downloading & verifying v{0}…"),
-                                            availableRelease.Version
-                                        );
-                                        updateItem.Enabled = false;
-                                        updateItem.Font = regularFont;
-                                    }
-                                    else if (updateState == PopoverUpdateState.UpdateAvailable && availableRelease != null)
-                                    {
-                                        updateItem.Text = string.Format(
-                                            settings.T("● 更新到 v{0}…", "● Update to v{0}…"),
-                                            availableRelease.Version
-                                        );
-                                        updateItem.Enabled = true;
-                                        updateItem.Font = boldFont;
-                                    }
-                                    else
-                                    {
-                                        updateItem.Text = settings.T("检查更新…", "Check for Updates…");
-                                        updateItem.Enabled = true;
-                                        updateItem.Font = regularFont;
-                                    }
-
-                                    if (popover != null && !popover.IsDisposed) popover.RefreshView();
-                                };
-
-                                Action applyLocalization = () =>
-                                {
-                                    statusItem.Text = FormatDualSenseStatus(settings);
-                                    showPanelItem.Text = settings.T("打开控制面板", "Open Control Panel");
-                                    openTester.Text = settings.T("打开 PS5 在线测试台 (gamepadly.com)", "Open PS5 Tester (gamepadly.com)");
-                                    openLinkHub.Text = settings.T("打开 4 声道触觉调试页", "Open 4-Channel Haptics Hub");
-                                    openSound.Text = settings.T("打开 Windows 声音面板 (设置四声道)", "Open Windows Sound Panel (Quadraphonic)");
-                                    autoCheckItem.Text = settings.T("启动时自动检查更新", "Auto-check on Startup");
-                                    autoCheckItem.Checked = settings.AutoCheckUpdates;
-                                    langMenu.Text = settings.T("语言 (Language)", "Language (语言)");
-                                    langAutoItem.Text = settings.T("跟随系统 (Auto)", "Follow System (Auto)");
-                                    exitItem.Text = settings.T("退出 Gamepadly Link", "Quit Gamepadly Link");
-
-                                    langAutoItem.Checked = (settings.Language == AppSettings.LangAuto);
-                                    langZhItem.Checked = (settings.Language == AppSettings.LangZh);
-                                    langEnItem.Checked = (settings.Language == AppSettings.LangEn);
-
                                     tray.Text = SafeTrayTooltip(settings.T(
                                         "Gamepadly Link — 4 声道 WASAPI 触觉伴侣",
                                         "Gamepadly Link — 4ch WASAPI Haptics Companion"
                                     ));
-                                    refreshUpdateUi();
+                                    popLangAuto.Text = settings.T("跟随系统 (Auto)", "Follow System (Auto)");
+                                    popLangAuto.Checked = (settings.Language == AppSettings.LangAuto);
+                                    popLangZh.Checked = (settings.Language == AppSettings.LangZh);
+                                    popLangEn.Checked = (settings.Language == AppSettings.LangEn);
+                                    if (popover != null && !popover.IsDisposed) popover.RefreshView();
                                 };
 
                                 Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> showDialogSafe = (text, caption, buttons, mbIcon) =>
@@ -439,7 +326,7 @@ namespace GamepadlyLink
 
                                     updateState = PopoverUpdateState.Downloading;
                                     availableRelease = release;
-                                    refreshUpdateUi();
+                                    refreshUi();
 
                                     var dlThread = new Thread(() =>
                                     {
@@ -452,7 +339,7 @@ namespace GamepadlyLink
                                             if (!ok)
                                             {
                                                 updateState = PopoverUpdateState.UpdateAvailable;
-                                                refreshUpdateUi();
+                                                refreshUi();
                                                 DialogResult openBrowser = showDialogSafe(
                                                     string.Format(
                                                         settings.T(
@@ -493,7 +380,7 @@ namespace GamepadlyLink
                                     }
 
                                     updateState = PopoverUpdateState.Checking;
-                                    refreshUpdateUi();
+                                    refreshUi();
 
                                     var checkThread = new Thread(() =>
                                     {
@@ -505,7 +392,7 @@ namespace GamepadlyLink
                                             if (!res.Success)
                                             {
                                                 updateState = (availableRelease != null) ? PopoverUpdateState.UpdateAvailable : PopoverUpdateState.Idle;
-                                                refreshUpdateUi();
+                                                refreshUi();
                                                 if (interactive)
                                                 {
                                                     DialogResult openBrowser = showDialogSafe(
@@ -532,7 +419,7 @@ namespace GamepadlyLink
                                             {
                                                 availableRelease = res.Release;
                                                 updateState = PopoverUpdateState.UpdateAvailable;
-                                                refreshUpdateUi();
+                                                refreshUi();
 
                                                 if (interactive)
                                                 {
@@ -548,8 +435,8 @@ namespace GamepadlyLink
                                                             res.Release.Version
                                                         ),
                                                         settings.T(
-                                                            "点击此提示或打开托盘面板，即可校验并原地更新。",
-                                                            "Click here or open the tray panel to verify and update in place."
+                                                            "点击此提示或托盘图标，即可校验并原地更新。",
+                                                            "Click here or the tray icon to verify and update in place."
                                                         ),
                                                         ToolTipIcon.Info
                                                     );
@@ -559,7 +446,7 @@ namespace GamepadlyLink
                                             {
                                                 availableRelease = null;
                                                 updateState = PopoverUpdateState.Idle;
-                                                refreshUpdateUi();
+                                                refreshUi();
                                                 if (interactive)
                                                 {
                                                     showDialogSafe(
@@ -579,22 +466,11 @@ namespace GamepadlyLink
                                     checkThread.Start();
                                 };
 
-                                var popLangAuto = new ToolStripMenuItem("");
-                                var popLangZh = new ToolStripMenuItem("简体中文");
-                                var popLangEn = new ToolStripMenuItem("English");
-                                langPickerPopup.Items.Add(popLangAuto);
-                                langPickerPopup.Items.Add(popLangZh);
-                                langPickerPopup.Items.Add(popLangEn);
-
                                 Action<string> setLanguage = (lang) =>
                                 {
                                     settings.Language = lang;
                                     settings.Save();
-                                    applyLocalization();
-                                    popLangAuto.Text = settings.T("跟随系统 (Auto)", "Follow System (Auto)");
-                                    popLangAuto.Checked = (settings.Language == AppSettings.LangAuto);
-                                    popLangZh.Checked = (settings.Language == AppSettings.LangZh);
-                                    popLangEn.Checked = (settings.Language == AppSettings.LangEn);
+                                    refreshUi();
                                 };
 
                                 popLangAuto.Click += (s, e) => setLanguage(AppSettings.LangAuto);
@@ -631,10 +507,6 @@ namespace GamepadlyLink
                                     {
                                         OpenUrl(settings.IsZh ? "https://gamepadly.com/zh/ps5-controller-tester" : "https://gamepadly.com/ps5-controller-tester");
                                     }
-                                    else if (actionId == "open_hub")
-                                    {
-                                        OpenUrl(settings.IsZh ? "https://gamepadly.com/zh/link" : "https://gamepadly.com/link");
-                                    }
                                     else if (actionId == "open_sound")
                                     {
                                         try { Process.Start("control.exe", "mmsys.cpl,,0"); } catch { }
@@ -643,10 +515,7 @@ namespace GamepadlyLink
                                     {
                                         if (popover != null && !popover.IsDisposed)
                                         {
-                                            popLangAuto.Text = settings.T("跟随系统 (Auto)", "Follow System (Auto)");
-                                            popLangAuto.Checked = (settings.Language == AppSettings.LangAuto);
-                                            popLangZh.Checked = (settings.Language == AppSettings.LangZh);
-                                            popLangEn.Checked = (settings.Language == AppSettings.LangEn);
+                                            refreshUi();
                                             popover.BeginModalDialog();
                                             Point anchor = popover.GetHitAnchorBottomLeft("open_lang_picker");
                                             langPickerPopup.Show(popover, anchor);
@@ -656,7 +525,7 @@ namespace GamepadlyLink
                                     {
                                         settings.AutoCheckUpdates = !settings.AutoCheckUpdates;
                                         settings.Save();
-                                        applyLocalization();
+                                        refreshUi();
                                     }
                                     else if (actionId == "check_update")
                                     {
@@ -670,37 +539,16 @@ namespace GamepadlyLink
 
                                 using (popover = new TrayPopoverForm(buildPopoverState, handlePopoverAction))
                                 {
-                                    showPanelItem.Click += (s, e) => popover.ShowNearTray();
-                                    openTester.Click += (s, e) => handlePopoverAction("open_tester");
-                                    openLinkHub.Click += (s, e) => handlePopoverAction("open_hub");
-                                    openSound.Click += (s, e) => handlePopoverAction("open_sound");
-                                    updateItem.Click += (s, e) => triggerUpdateCheck(true);
-                                    autoCheckItem.Click += (s, e) =>
-                                    {
-                                        settings.AutoCheckUpdates = autoCheckItem.Checked;
-                                        settings.Save();
-                                        popover.RefreshView();
-                                    };
-                                    langAutoItem.Click += (s, e) => setLanguage(AppSettings.LangAuto);
-                                    langZhItem.Click += (s, e) => setLanguage(AppSettings.LangZh);
-                                    langEnItem.Click += (s, e) => setLanguage(AppSettings.LangEn);
-                                    exitItem.Click += (s, e) => Application.Exit();
-
-                                    menu.Opening += (s, e) =>
-                                    {
-                                        statusItem.Text = FormatDualSenseStatus(settings);
-                                    };
-
                                     tray.Icon = icon;
-                                    tray.ContextMenuStrip = menu;
-                                    applyLocalization();
+                                    refreshUi();
                                     tray.Visible = true;
 
+                                    // Both left-click and right-click open the same unified control panel anchored above the clicked tray icon
                                     tray.MouseUp += (s, e) =>
                                     {
-                                        if (e.Button == MouseButtons.Left)
+                                        if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
                                         {
-                                            popover.ToggleFromTray();
+                                            popover.ToggleFromTray(Cursor.Position);
                                         }
                                     };
                                     tray.BalloonTipClicked += (s, e) =>
@@ -730,7 +578,6 @@ namespace GamepadlyLink
                                         );
                                     }
 
-                                    // Present the sleek control panel right away on launch so users see live status immediately
                                     popover.ShowNearTray();
 
                                     if (settings.AutoCheckUpdates && !justUpdated)

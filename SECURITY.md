@@ -13,7 +13,7 @@ Mandatory security controls enforced in `src/SecurityPolicy.cs` and `src/LocalBr
 5. **Resource Bounds & Rate Limiting**: Capped at 16 concurrent connections, 5-second HTTP read/write timeouts, 16 KB HTTP header limit, 1 MB WebSocket frame limit, and 3-second cooldown on `POST /api/open-sound-panel`.
 6. **Hardware Protection**: All PCM samples pass through `SafeClamp` (`NaN`/`Inf` → `0`, amplitude clamped to `[-0.95, +0.95]`) and a 70 ms backlog cap.
 7. **Verified In-Place Self-Update**:
-   - The only outbound network requests Gamepadly Link ever makes are optional GitHub Release update checks (`https://api.github.com/repos/gamepadly/gamepadly-link/releases/latest`), which can be disabled from the tray menu (**Auto-check on Startup**).
+   - The only outbound network requests Gamepadly Link ever makes are optional GitHub Release update checks (`https://github.com/gamepadly/gamepadly-link/releases/latest` with fallback to `https://api.github.com/repos/gamepadly/gamepadly-link/releases/latest`), which can be disabled from the control panel (**Auto-check Updates**).
    - Automatic update installation requires explicit user confirmation and enforces TLS 1.2+, a strict HTTPS host allowlist (`github.com` and `*.githubusercontent.com`) validated on every redirect hop (max 5 redirects, 10 MB binary cap), PE header check, and mandatory constant-time **SHA-256 verification** against the release's `SHA256SUMS.txt` before performing an atomic in-place file swap.
    - No telemetry, crash reporting, or third-party analytics endpoints exist.
 

@@ -631,7 +631,7 @@ namespace GamepadlyLink
             }
         }
 
-        public void ToggleFromTray()
+        public void ToggleFromTray(Point clickScreenPoint)
         {
             if (Visible)
             {
@@ -642,7 +642,54 @@ namespace GamepadlyLink
             {
                 return;
             }
-            ShowNearTray();
+            ShowAtTrayIcon(clickScreenPoint);
+        }
+
+        /// <summary>
+        /// Anchors the popover directly above (or beside) the clicked tray icon rather than pinning to the far corner.
+        /// </summary>
+        public void ShowAtTrayIcon(Point anchorScreenPoint)
+        {
+            UpdateScaledSize();
+            Screen screen = Screen.FromPoint(anchorScreenPoint);
+            Rectangle wa = screen.WorkingArea;
+            Rectangle bounds = screen.Bounds;
+            int gap = (int)Math.Round(10f * _scale);
+
+            int x;
+            int y;
+
+            if (wa.Top > bounds.Top && anchorScreenPoint.Y <= wa.Top + gap)
+            {
+                // Top taskbar: center below clicked tray icon
+                x = anchorScreenPoint.X - Width / 2;
+                y = wa.Top + gap;
+            }
+            else if (wa.Left > bounds.Left && anchorScreenPoint.X <= wa.Left + gap)
+            {
+                // Left taskbar: align right of clicked tray icon
+                x = wa.Left + gap;
+                y = anchorScreenPoint.Y - Height / 2;
+            }
+            else if (wa.Right < bounds.Right && anchorScreenPoint.X >= wa.Right - gap)
+            {
+                // Right taskbar: align left of clicked tray icon
+                x = wa.Right - Width - gap;
+                y = anchorScreenPoint.Y - Height / 2;
+            }
+            else
+            {
+                // Standard bottom taskbar (or tray overflow): center directly above clicked tray icon
+                x = anchorScreenPoint.X - Width / 2;
+                y = wa.Bottom - Height - gap;
+            }
+
+            if (x < wa.Left + gap) x = wa.Left + gap;
+            if (x + Width > wa.Right - gap) x = wa.Right - Width - gap;
+            if (y < wa.Top + gap) y = wa.Top + gap;
+            if (y + Height > wa.Bottom - gap) y = wa.Bottom - Height - gap;
+
+            ShowAtLocation(new Point(x, y));
         }
 
         public void ShowNearTray()
@@ -654,8 +701,12 @@ namespace GamepadlyLink
             int y = wa.Bottom - Height - margin;
             if (x < wa.Left + margin) x = wa.Left + margin;
             if (y < wa.Top + margin) y = wa.Top + margin;
+            ShowAtLocation(new Point(x, y));
+        }
 
-            Location = new Point(x, y);
+        private void ShowAtLocation(Point location)
+        {
+            Location = location;
             _hoveredId = null;
             if (!Visible) Show();
             NativeWin32.ApplyWin11RoundedWindow(Handle);
