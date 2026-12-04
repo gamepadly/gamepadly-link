@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -12,9 +13,11 @@ namespace GamepadlyLink
         public const string LangEn = "en";
 
         private readonly string _settingsPath;
+        private readonly object _lock = new object();
         private string _language = LangAuto;
         private bool _autoCheckUpdates = true;
         private bool _syncSystemVolume = true;
+        private readonly List<string> _allowedOrigins = new List<string>();
 
         public AppSettings(string settingsPath)
         {
@@ -23,28 +26,60 @@ namespace GamepadlyLink
 
         public string Language
         {
-            get { return _language; }
-            set { _language = NormalizeLanguage(value); }
+            get { lock (_lock) { return _language; } }
+            set { lock (_lock) { _language = NormalizeLanguage(value); } }
         }
 
         public bool AutoCheckUpdates
         {
-            get { return _autoCheckUpdates; }
-            set { _autoCheckUpdates = value; }
+            get { lock (_lock) { return _autoCheckUpdates; } }
+            set { lock (_lock) { _autoCheckUpdates = value; } }
         }
 
         public bool SyncSystemVolume
         {
-            get { return _syncSystemVolume; }
-            set { _syncSystemVolume = value; }
+            get { lock (_lock) { return _syncSystemVolume; } }
+            set { lock (_lock) { _syncSystemVolume = value; } }
+        }
+
+        public List<string> GetAllowedOriginsSnapshot()
+        {
+            lock (_lock)
+            {
+                return new List<string>(_allowedOrigins);
+            }
+        }
+
+        public void SetAllowedOrigins(IEnumerable<string> origins)
+        {
+            lock (_lock)
+            {
+                _allowedOrigins.Clear();
+                if (origins == null) return;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string raw in origins)
+                {
+                    string normalized;
+                    OriginClass kind;
+                    if (SecurityPolicy.TryNormalizeOrigin(raw, 5178, out normalized, out kind) &&
+                        (kind == OriginClass.ThirdPartyHttps || kind == OriginClass.LocalLoopback))
+                    {
+                        if (_allowedOrigins.Count < SecurityPolicy.MaxRememberedOrigins && seen.Add(normalized))
+                        {
+                            _allowedOrigins.Add(normalized);
+                        }
+                    }
+                }
+            }
         }
 
         public bool IsZh
         {
             get
             {
-                if (_language == LangZh) return true;
-                if (_language == LangEn) return false;
+                string lang = Language;
+                if (lang == LangZh) return true;
+                if (lang == LangEn) return false;
                 return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase);
             }
         }
@@ -70,6 +105,7 @@ namespace GamepadlyLink
             {
                 if (!File.Exists(settingsPath)) return settings;
                 string[] lines = File.ReadAllLines(settingsPath, Encoding.UTF8);
+                var loadedOrigins = new List<string>();
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string line = lines[i].Trim();
@@ -99,6 +135,14 @@ namespace GamepadlyLink
                             settings._syncSystemVolume = parsed;
                         }
                     }
+                    else if (key == "allowedorigin")
+                    {
+                        loadedOrigins.Add(val);
+                    }
+                }
+                if (loadedOrigins.Count > 0)
+                {
+                    settings.SetAllowedOrigins(loadedOrigins);
                 }
             }
             catch
@@ -112,17 +156,26 @@ namespace GamepadlyLink
         {
             try
             {
+                string content;
+                lock (_lock)
+                {
+                    var sb = new StringBuilder();
+                    sb.Append("# Gamepadly Link user preferences\r\n");
+                    sb.Append("language=").Append(_language).Append("\r\n");
+                    sb.Append("autoCheckUpdates=").Append(_autoCheckUpdates ? "true" : "false").Append("\r\n");
+                    sb.Append("syncSystemVolume=").Append(_syncSystemVolume ? "true" : "false").Append("\r\n");
+                    for (int i = 0; i < _allowedOrigins.Count; i++)
+                    {
+                        sb.Append("allowedOrigin=").Append(_allowedOrigins[i]).Append("\r\n");
+                    }
+                    content = sb.ToString();
+                }
+
                 string dir = Path.GetDirectoryName(_settingsPath);
                 if (!string.IsNullOrEmpty(dir))
                 {
                     Directory.CreateDirectory(dir);
                 }
-
-                string content =
-                    "# Gamepadly Link user preferences\r\n" +
-                    "language=" + _language + "\r\n" +
-                    "autoCheckUpdates=" + (_autoCheckUpdates ? "true" : "false") + "\r\n" +
-                    "syncSystemVolume=" + (_syncSystemVolume ? "true" : "false") + "\r\n";
 
                 string tmpPath = _settingsPath + ".tmp";
                 File.WriteAllText(tmpPath, content, new UTF8Encoding(false));

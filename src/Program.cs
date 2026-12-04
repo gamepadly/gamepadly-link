@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -62,7 +63,10 @@ namespace GamepadlyLink
             bool justUpdated = false;
             int waitPid = 0;
             string renderPreviewPath = null;
+            string renderSitesPreviewPath = null;
+            string renderConsentPreviewPath = null;
             string renderPreviewLang = "en";
+            string renderSampleOrigin = "https://gamepadly.github.io";
             bool hasUriArg = false;
             string rawUriArg = null;
 
@@ -85,9 +89,21 @@ namespace GamepadlyLink
                 {
                     renderPreviewPath = arg.Substring("--render-preview=".Length).Trim('"');
                 }
+                else if (arg.StartsWith("--render-sites-preview=", StringComparison.OrdinalIgnoreCase))
+                {
+                    renderSitesPreviewPath = arg.Substring("--render-sites-preview=".Length).Trim('"');
+                }
+                else if (arg.StartsWith("--render-consent-preview=", StringComparison.OrdinalIgnoreCase))
+                {
+                    renderConsentPreviewPath = arg.Substring("--render-consent-preview=".Length).Trim('"');
+                }
                 else if (arg.StartsWith("--lang=", StringComparison.OrdinalIgnoreCase))
                 {
                     renderPreviewLang = arg.Substring("--lang=".Length).Trim();
+                }
+                else if (arg.StartsWith("--origin=", StringComparison.OrdinalIgnoreCase))
+                {
+                    renderSampleOrigin = arg.Substring("--origin=".Length).Trim('"');
                 }
                 else if (arg.Equals("--uri", StringComparison.OrdinalIgnoreCase))
                 {
@@ -108,6 +124,20 @@ namespace GamepadlyLink
             {
                 bool previewZh = renderPreviewLang.Equals("zh", StringComparison.OrdinalIgnoreCase);
                 TrayPopoverRenderer.RenderPreviewPng(renderPreviewPath, previewZh);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(renderSitesPreviewPath))
+            {
+                bool previewZh = renderPreviewLang.Equals("zh", StringComparison.OrdinalIgnoreCase);
+                TrayPopoverRenderer.RenderSitesPreviewPng(renderSitesPreviewPath, previewZh);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(renderConsentPreviewPath))
+            {
+                bool previewZh = renderPreviewLang.Equals("zh", StringComparison.OrdinalIgnoreCase);
+                OriginConsentRenderer.RenderPreviewPng(renderConsentPreviewPath, previewZh, renderSampleOrigin);
                 return;
             }
 
@@ -186,42 +216,163 @@ namespace GamepadlyLink
 
                 try
                 {
-                    using (var server = new LocalBridgeServer(5178, () => settings.SyncSystemVolume))
+                    Action<List<string>> persistAllowedOrigins = (origins) =>
                     {
-                        server.Start();
+                        settings.SetAllowedOrigins(origins);
+                        settings.Save();
+                    };
 
-                        if (headless)
+                    if (headless)
+                    {
+                        using (var headlessServer = new LocalBridgeServer(
+                            5178,
+                            () => settings.SyncSystemVolume,
+                            settings.GetAllowedOriginsSnapshot(),
+                            persistAllowedOrigins,
+                            null,
+                            null))
                         {
-                            Console.WriteLine("Gamepadly Link v" + SecurityPolicy.AppVersion + " listening on 127.0.0.1:5178");
+                            headlessServer.Start();
+                            Console.WriteLine("Gamepadly Link v" + SecurityPolicy.AppVersion + " listening on 127.0.0.1:5178 (protocol v" + SecurityPolicy.ProtocolVersion + ")");
                             Thread.Sleep(Timeout.Infinite);
-                            return;
                         }
+                        return;
+                    }
 
-                        using (var stopBg = new ManualResetEvent(false))
-                        using (var shutdownEvent = new EventWaitHandle(false, EventResetMode.ManualReset, InstallManager.ShutdownEventName))
-                        using (var showUiEvent = new EventWaitHandle(false, EventResetMode.ManualReset, InstallManager.ShowUiEventName))
-                        using (var uiDispatcher = new Control())
+                    using (var stopBg = new ManualResetEvent(false))
+                    using (var shutdownEvent = new EventWaitHandle(false, EventResetMode.ManualReset, InstallManager.ShutdownEventName))
+                    using (var showUiEvent = new EventWaitHandle(false, EventResetMode.ManualReset, InstallManager.ShowUiEventName))
+                    using (var uiDispatcher = new Control())
+                    {
+                        shutdownEvent.Reset();
+                        showUiEvent.Reset();
+                        IntPtr _dispatcherHandle = uiDispatcher.Handle;
+
+                        Action<Action> runOnUi = (action) =>
                         {
-                            shutdownEvent.Reset();
-                            showUiEvent.Reset();
-                            IntPtr _dispatcherHandle = uiDispatcher.Handle;
-
-                            Action<Action> runOnUi = (action) =>
+                            try
                             {
+                                if (!uiDispatcher.IsDisposed && uiDispatcher.IsHandleCreated)
+                                {
+                                    uiDispatcher.BeginInvoke(action);
+                                }
+                            }
+                            catch { }
+                        };
+
+                        PopoverUpdateState updateState = PopoverUpdateState.Idle;
+                        ReleaseInfo availableRelease = null;
+                        bool balloonTriggersUpdate = false;
+                        TrayPopoverForm popover = null;
+
+                        OriginConsentPromptDelegate requestOriginConsent = (normalizedOrigin, originKind, isClientDisconnected) =>
+                        {
+                            if (stopBg.WaitOne(0) || uiDispatcher.IsDisposed || !uiDispatcher.IsHandleCreated)
+                            {
+                                return OriginConsentDecision.TimedOutOrDismissed;
+                            }
+
+                            OriginConsentDecision result = OriginConsentDecision.TimedOutOrDismissed;
+                            OriginConsentDialog activeDialog = null;
+
+                            using (var doneEvent = new ManualResetEvent(false))
+                            {
+                                bool scheduled = false;
                                 try
                                 {
-                                    if (!uiDispatcher.IsDisposed && uiDispatcher.IsHandleCreated)
+                                    uiDispatcher.BeginInvoke(new Action(() =>
                                     {
-                                        uiDispatcher.BeginInvoke(action);
-                                    }
-                                }
-                                catch { }
-                            };
+                                        if (stopBg.WaitOne(0))
+                                        {
+                                            doneEvent.Set();
+                                            return;
+                                        }
 
-                            PopoverUpdateState updateState = PopoverUpdateState.Idle;
-                            ReleaseInfo availableRelease = null;
-                            bool balloonTriggersUpdate = false;
-                            TrayPopoverForm popover = null;
+                                        try
+                                        {
+                                            if (popover != null && !popover.IsDisposed && popover.Visible)
+                                            {
+                                                popover.HidePopover();
+                                            }
+
+                                            var dlg = new OriginConsentDialog(
+                                                normalizedOrigin,
+                                                originKind,
+                                                () => settings.IsZh,
+                                                isClientDisconnected
+                                            );
+                                            activeDialog = dlg;
+                                            dlg.FormClosed += (s, e) =>
+                                            {
+                                                result = dlg.Decision;
+                                                activeDialog = null;
+                                                try { dlg.Dispose(); } catch { }
+                                                try { doneEvent.Set(); } catch { }
+                                            };
+                                            dlg.ShowNearTray();
+                                        }
+                                        catch
+                                        {
+                                            result = OriginConsentDecision.TimedOutOrDismissed;
+                                            try { doneEvent.Set(); } catch { }
+                                        }
+                                    }));
+                                    scheduled = true;
+                                }
+                                catch
+                                {
+                                    scheduled = false;
+                                }
+
+                                if (!scheduled)
+                                {
+                                    return OriginConsentDecision.TimedOutOrDismissed;
+                                }
+
+                                int waitIdx = WaitHandle.WaitAny(new WaitHandle[] { stopBg, doneEvent }, 50000);
+                                if (waitIdx != 1)
+                                {
+                                    OriginConsentDialog stale = activeDialog;
+                                    if (stale != null)
+                                    {
+                                        runOnUi(() =>
+                                        {
+                                            try
+                                            {
+                                                if (!stale.IsDisposed) stale.Close();
+                                            }
+                                            catch { }
+                                        });
+                                    }
+                                    return waitIdx == 0
+                                        ? OriginConsentDecision.ClientDisconnected
+                                        : OriginConsentDecision.TimedOutOrDismissed;
+                                }
+                            }
+
+                            return result;
+                        };
+
+                        Action notifyAuthChanged = () =>
+                        {
+                            runOnUi(() =>
+                            {
+                                if (popover != null && !popover.IsDisposed)
+                                {
+                                    popover.RefreshView();
+                                }
+                            });
+                        };
+
+                        using (var server = new LocalBridgeServer(
+                            5178,
+                            () => settings.SyncSystemVolume,
+                            settings.GetAllowedOriginsSnapshot(),
+                            persistAllowedOrigins,
+                            requestOriginConsent,
+                            notifyAuthChanged))
+                        {
+                            server.Start();
 
                             // Listen for graceful shutdown requests OR second-launch "show panel" signals
                             var ipcWatcher = new Thread(() =>
@@ -283,6 +434,8 @@ namespace GamepadlyLink
                                     SampleRate = ds != null ? ds.SampleRate : 0,
                                     DeviceName = ds != null ? ds.Name : "",
                                     HasActiveStream = server.HasActiveStream,
+                                    ActiveStreamOrigin = server.ActiveStreamOrigin,
+                                    AuthorizedOrigins = server.GetAuthorizedThirdPartyOrigins(),
                                     UpdateState = updateState,
                                     AvailableVersion = availableRelease != null ? availableRelease.Version : ""
                                 };
@@ -348,8 +501,8 @@ namespace GamepadlyLink
 
 #if DEV_ORIGINS
                                     msg += settings.T(
-                                        "\n\n注意：当前为本地开发版（-Dev），更新后将替换为正式版（仅允许 gamepadly.com 来源）。",
-                                        "\n\nNote: This is a local dev build (-Dev). Updating will replace it with the production release (gamepadly.com origins only)."
+                                        "\n\n注意：当前为本地开发版（-Dev），更新后将替换为正式版（本地开发来源将通过托盘确认授权）。",
+                                        "\n\nNote: This is a local dev build (-Dev). Updating will replace it with the production release (local dev origins require tray approval)."
                                     );
 #endif
 
@@ -573,6 +726,17 @@ namespace GamepadlyLink
                                     else if (actionId == "check_update")
                                     {
                                         triggerUpdateCheck(true);
+                                    }
+                                    else if (actionId.StartsWith("revoke_origin:", StringComparison.Ordinal))
+                                    {
+                                        string targetOrigin = actionId.Substring("revoke_origin:".Length);
+                                        server.RevokeOrigin(targetOrigin);
+                                        refreshUi();
+                                    }
+                                    else if (actionId == "revoke_all_origins")
+                                    {
+                                        server.RevokeAllThirdPartyOrigins();
+                                        refreshUi();
                                     }
                                     else if (actionId == "quit")
                                     {

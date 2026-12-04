@@ -10,6 +10,12 @@ using System.Threading;
 
 namespace GamepadlyLink
 {
+    internal delegate OriginConsentDecision OriginConsentPromptDelegate(
+        string normalizedOrigin,
+        OriginClass kind,
+        Func<bool> isClientDisconnected
+    );
+
     internal sealed class LocalBridgeServer : IDisposable
     {
         private const string WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -19,17 +25,34 @@ namespace GamepadlyLink
         private readonly int _port;
         private readonly SecurityPolicy _security;
         private readonly Func<bool> _syncSystemVolumeGetter;
+        private readonly OriginConsentPromptDelegate _onRequestOriginConsent;
+        private readonly Action _onAuthorizationStateChanged;
         private TcpListener _listener;
         private volatile bool _running;
         private int _activeClients;
         private readonly object _streamLock = new object();
         private ActiveWasapiStream _activeStream;
+        private string _activeStreamOrigin;
+        private TcpClient _activeStreamClient;
 
-        public LocalBridgeServer(int port, Func<bool> syncSystemVolumeGetter = null)
+        public LocalBridgeServer(
+            int port,
+            Func<bool> syncSystemVolumeGetter = null,
+            IEnumerable<string> initialRememberedOrigins = null,
+            Action<List<string>> onRememberedOriginsChanged = null,
+            OriginConsentPromptDelegate onRequestOriginConsent = null,
+            Action onAuthorizationStateChanged = null)
         {
             _port = port;
-            _security = new SecurityPolicy(port);
             _syncSystemVolumeGetter = syncSystemVolumeGetter;
+            _onRequestOriginConsent = onRequestOriginConsent;
+            _onAuthorizationStateChanged = onAuthorizationStateChanged;
+            _security = new SecurityPolicy(
+                port,
+                initialRememberedOrigins,
+                onRememberedOriginsChanged,
+                DisconnectOriginStreams
+            );
         }
 
         private bool IsSyncSystemVolumeEnabled()
@@ -42,6 +65,70 @@ namespace GamepadlyLink
             get
             {
                 lock (_streamLock) { return _activeStream != null; }
+            }
+        }
+
+        public string ActiveStreamOrigin
+        {
+            get
+            {
+                lock (_streamLock) { return _activeStreamOrigin ?? ""; }
+            }
+        }
+
+        public List<AuthorizedOriginEntry> GetAuthorizedThirdPartyOrigins()
+        {
+            return _security.GetAuthorizedThirdPartyOrigins();
+        }
+
+        public int GetAuthorizedThirdPartyCount()
+        {
+            return _security.GetAuthorizedThirdPartyCount();
+        }
+
+        public bool RevokeOrigin(string normalizedOrigin)
+        {
+            bool changed = _security.RevokeOrigin(normalizedOrigin);
+            if (changed && _onAuthorizationStateChanged != null)
+            {
+                try { _onAuthorizationStateChanged(); } catch { }
+            }
+            return changed;
+        }
+
+        public int RevokeAllThirdPartyOrigins()
+        {
+            int count = _security.RevokeAllThirdPartyOrigins();
+            if (count > 0 && _onAuthorizationStateChanged != null)
+            {
+                try { _onAuthorizationStateChanged(); } catch { }
+            }
+            return count;
+        }
+
+        private void DisconnectOriginStreams(string revokedOrigin)
+        {
+            ActiveWasapiStream toDispose = null;
+            TcpClient clientToClose = null;
+            lock (_streamLock)
+            {
+                if (_activeStream != null &&
+                    string.Equals(_activeStreamOrigin, revokedOrigin, StringComparison.Ordinal))
+                {
+                    toDispose = _activeStream;
+                    clientToClose = _activeStreamClient;
+                    _activeStream = null;
+                    _activeStreamOrigin = null;
+                    _activeStreamClient = null;
+                }
+            }
+            if (toDispose != null)
+            {
+                try { toDispose.Dispose(); } catch { }
+            }
+            if (clientToClose != null)
+            {
+                try { clientToClose.Close(); } catch { }
             }
         }
 
@@ -75,6 +162,19 @@ namespace GamepadlyLink
             });
             acceptThread.IsBackground = true;
             acceptThread.Start();
+        }
+
+        private static bool IsClientDisconnected(TcpClient client)
+        {
+            try
+            {
+                if (client == null || client.Client == null || !client.Connected) return true;
+                return client.Client.Poll(0, SelectMode.SelectRead) && client.Client.Available == 0;
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         private static string BuildCorsHeaders(string allowedOrigin)
@@ -188,7 +288,7 @@ namespace GamepadlyLink
                     }
                     if (state != 4)
                     {
-                        WriteHttp(ns, "431 Request Header Fields Too Large", "application/json", "{\"error\":\"Header too large\"}", "");
+                        WriteHttp(ns, "431 Request Header Fields Too Large", "application/json", "{\"ok\":false,\"code\":\"header_too_large\",\"error\":\"Header too large\"}", "");
                         return;
                     }
 
@@ -213,22 +313,25 @@ namespace GamepadlyLink
                     string host = headers.ContainsKey("Host") ? headers["Host"] : "";
                     if (!_security.IsHostAllowed(host))
                     {
-                        WriteHttp(ns, "403 Forbidden", "application/json", "{\"error\":\"Host not allowed\"}", "");
+                        WriteHttp(ns, "403 Forbidden", "application/json", "{\"ok\":false,\"code\":\"host_not_allowed\",\"error\":\"Host not allowed\"}", "");
                         return;
                     }
 
-                    // 2. Strict non-empty Origin whitelist (blocks unauthorized sites & empty-origin probes)
-                    string origin = headers.ContainsKey("Origin") ? headers["Origin"] : "";
-                    if (!_security.IsOriginAllowed(origin))
+                    // 2. Strict non-empty Origin validation (blocks null-origin, non-loopback plain HTTP, and malformed origins)
+                    string rawOrigin = headers.ContainsKey("Origin") ? headers["Origin"] : "";
+                    string normalizedOrigin;
+                    OriginClass originClass;
+                    if (!_security.TryNormalizeOrigin(rawOrigin, out normalizedOrigin, out originClass))
                     {
-                        WriteHttp(ns, "403 Forbidden", "application/json", "{\"error\":\"Origin not allowed\"}", "");
+                        WriteHttp(ns, "403 Forbidden", "application/json", "{\"ok\":false,\"code\":\"origin_not_allowed\",\"error\":\"Origin not allowed\"}", "");
                         return;
                     }
+                    string corsOrigin = rawOrigin.Trim();
 
                     // 3. CORS / Chrome LNA preflight
                     if (method == "OPTIONS")
                     {
-                        WriteHttp(ns, "204 No Content", "text/plain", "", origin);
+                        WriteHttp(ns, "204 No Content", "text/plain", "", corsOrigin);
                         return;
                     }
 
@@ -241,78 +344,217 @@ namespace GamepadlyLink
                         query = rawPath.Substring(qIdx + 1);
                     }
 
-                    // 4. WebSocket Upgrade for /ws/haptics (requires valid session token)
+                    OriginGrantKind grant = _security.GetOriginGrant(normalizedOrigin, originClass);
+
+                    // 4. WebSocket Upgrade for /ws/haptics (requires authorized Origin + Origin-bound session token)
                     if (pathOnly == "/ws/haptics" && headers.ContainsKey("Sec-WebSocket-Key"))
                     {
+                        if (grant == OriginGrantKind.None)
+                        {
+                            WriteHttp(ns, "403 Forbidden", "application/json", "{\"ok\":false,\"code\":\"origin_not_allowed\",\"error\":\"Origin is not authorized.\"}", corsOrigin);
+                            return;
+                        }
                         var qp = ParseQuery(query);
                         string token = qp.ContainsKey("token") ? qp["token"] : "";
-                        if (!_security.ValidateSessionToken(token))
+                        if (!_security.ValidateSessionToken(token, normalizedOrigin, originClass))
                         {
-                            WriteHttp(ns, "401 Unauthorized", "application/json", "{\"error\":\"Valid session token required\"}", origin);
+                            WriteHttp(ns, "401 Unauthorized", "application/json", "{\"ok\":false,\"code\":\"invalid_token\",\"error\":\"Valid session token required\"}", corsOrigin);
                             return;
                         }
                         string device = qp.ContainsKey("device") ? qp["device"] : "";
-                        HandleWebSocket(ns, headers["Sec-WebSocket-Key"], device);
+                        HandleWebSocket(client, ns, headers["Sec-WebSocket-Key"], device, normalizedOrigin);
                         return;
                     }
 
+                    // 5. Minimal health endpoint (exposes only version/protocol metadata before Origin authorization)
                     if (pathOnly == "/api/health" && method == "GET")
                     {
-                        WriteHttp(
-                            ns,
-                            "200 OK",
-                            "application/json; charset=utf-8",
-                            "{\"ok\":true,\"version\":\"" + SecurityPolicy.AppVersion + "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion + ",\"platform\":\"win32\",\"name\":\"Gamepadly Link\",\"syncSystemVolume\":" + (IsSyncSystemVolumeEnabled() ? "true" : "false") + "}",
-                            origin
-                        );
+                        string body;
+                        if (grant != OriginGrantKind.None)
+                        {
+                            body =
+                                "{\"ok\":true,\"version\":\"" + SecurityPolicy.AppVersion +
+                                "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion +
+                                ",\"platform\":\"win32\",\"name\":\"Gamepadly Link\",\"originAuthorized\":true,\"syncSystemVolume\":" +
+                                (IsSyncSystemVolumeEnabled() ? "true" : "false") + "}";
+                        }
+                        else
+                        {
+                            body =
+                                "{\"ok\":true,\"version\":\"" + SecurityPolicy.AppVersion +
+                                "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion +
+                                ",\"platform\":\"win32\",\"name\":\"Gamepadly Link\",\"originAuthorized\":false}";
+                        }
+                        WriteHttp(ns, "200 OK", "application/json; charset=utf-8", body, corsOrigin);
                         return;
                     }
 
+                    // 6. Session acquisition & v1.1 tray consent handshake
                     if (pathOnly == "/api/session" && method == "POST")
                     {
                         string clientHdr = headers.ContainsKey("X-Gamepadly-Client") ? headers["X-Gamepadly-Client"].Trim().ToLowerInvariant() : "";
                         if (clientHdr != "web")
                         {
-                            WriteHttp(ns, "403 Forbidden", "application/json", "{\"error\":\"Missing client header\"}", origin);
+                            WriteHttp(ns, "403 Forbidden", "application/json", "{\"ok\":false,\"code\":\"missing_client_header\",\"error\":\"Missing client header\"}", corsOrigin);
                             return;
                         }
-                        string token = _security.IssueSessionToken();
+
+                        if (grant == OriginGrantKind.None)
+                        {
+                            int retryAfter;
+                            if (_security.IsOriginInCooldown(normalizedOrigin, out retryAfter))
+                            {
+                                WriteHttp(
+                                    ns,
+                                    "403 Forbidden",
+                                    "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"code\":\"user_denied\",\"error\":\"Access was recently denied for this origin.\",\"retryAfterSec\":" + retryAfter + "}",
+                                    corsOrigin
+                                );
+                                return;
+                            }
+
+                            if (_onRequestOriginConsent == null)
+                            {
+                                WriteHttp(
+                                    ns,
+                                    "403 Forbidden",
+                                    "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"code\":\"origin_not_allowed\",\"error\":\"Origin authorization requires the interactive tray UI.\"}",
+                                    corsOrigin
+                                );
+                                return;
+                            }
+
+                            if (!_security.TryBeginConsentPrompt(normalizedOrigin))
+                            {
+                                WriteHttp(
+                                    ns,
+                                    "409 Conflict",
+                                    "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"code\":\"consent_busy\",\"error\":\"Another site authorization prompt is currently open.\"}",
+                                    corsOrigin
+                                );
+                                return;
+                            }
+
+                            OriginConsentDecision decision = OriginConsentDecision.TimedOutOrDismissed;
+                            try
+                            {
+                                decision = _onRequestOriginConsent(normalizedOrigin, originClass, () => IsClientDisconnected(client));
+                            }
+                            finally
+                            {
+                                _security.EndConsentPrompt(normalizedOrigin);
+                            }
+
+                            if (decision == OriginConsentDecision.ClientDisconnected)
+                            {
+                                return;
+                            }
+
+                            int cooldownSec;
+                            grant = _security.RecordConsentDecision(normalizedOrigin, decision, out cooldownSec);
+
+                            if (grant == OriginGrantKind.None)
+                            {
+                                string errCode = (decision == OriginConsentDecision.Denied) ? "user_denied" : "consent_timeout";
+                                string errMsg = (decision == OriginConsentDecision.Denied)
+                                    ? "User denied access for this origin."
+                                    : "Origin authorization prompt timed out or was dismissed.";
+                                WriteHttp(
+                                    ns,
+                                    "403 Forbidden",
+                                    "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"code\":\"" + errCode + "\",\"error\":\"" + errMsg + "\",\"retryAfterSec\":" + cooldownSec + "}",
+                                    corsOrigin
+                                );
+                                return;
+                            }
+
+                            if (_onAuthorizationStateChanged != null)
+                            {
+                                try { _onAuthorizationStateChanged(); } catch { }
+                            }
+                        }
+
+                        string token = _security.IssueSessionToken(normalizedOrigin);
+                        string grantLabel = (grant == OriginGrantKind.Official)
+                            ? "official"
+                            : (grant == OriginGrantKind.Remembered ? "remembered" : "once");
+
                         WriteHttp(
                             ns,
                             "200 OK",
                             "application/json; charset=utf-8",
-                            "{\"ok\":true,\"token\":\"" + token + "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion + ",\"version\":\"" + SecurityPolicy.AppVersion + "\"}",
-                            origin
+                            "{\"ok\":true,\"token\":\"" + token + "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion + ",\"version\":\"" + SecurityPolicy.AppVersion + "\",\"grant\":\"" + grantLabel + "\"}",
+                            corsOrigin
                         );
                         return;
                     }
 
+                    // 7. Device enumeration (minimal exposure: blocked until Origin is authorized)
                     if (pathOnly == "/api/devices" && method == "GET")
                     {
+                        if (grant == OriginGrantKind.None)
+                        {
+                            WriteHttp(
+                                ns,
+                                "403 Forbidden",
+                                "application/json; charset=utf-8",
+                                "{\"ok\":false,\"code\":\"origin_not_allowed\",\"error\":\"Origin is not authorized. Request a session first.\"}",
+                                corsOrigin
+                            );
+                            return;
+                        }
+
+                        // If caller sends X-Gamepadly-Token (protocol/v1.1 clients), enforce Origin-bound validation
+                        if (headers.ContainsKey("X-Gamepadly-Token"))
+                        {
+                            string token = headers["X-Gamepadly-Token"];
+                            if (!_security.ValidateSessionToken(token, normalizedOrigin, originClass))
+                            {
+                                WriteHttp(ns, "401 Unauthorized", "application/json", "{\"ok\":false,\"code\":\"invalid_token\",\"error\":\"Valid session token required\"}", corsOrigin);
+                                return;
+                            }
+                        }
+
                         var devs = WasapiHelper.EnumerateDevices();
-                        WriteHttp(ns, "200 OK", "application/json; charset=utf-8", WasapiHelper.EndpointsToJson(devs), origin);
+                        WriteHttp(ns, "200 OK", "application/json; charset=utf-8", WasapiHelper.EndpointsToJson(devs), corsOrigin);
                         return;
                     }
 
+                    // 8. Windows Sound Panel launch (restricted strictly to official origins + valid token + rate limit)
                     if (pathOnly == "/api/open-sound-panel" && method == "POST")
                     {
-                        string token = headers.ContainsKey("X-Gamepadly-Token") ? headers["X-Gamepadly-Token"] : "";
-                        if (!_security.ValidateSessionToken(token))
+                        if (originClass != OriginClass.Official)
                         {
-                            WriteHttp(ns, "401 Unauthorized", "application/json", "{\"error\":\"Valid session token required\"}", origin);
+                            WriteHttp(
+                                ns,
+                                "403 Forbidden",
+                                "application/json; charset=utf-8",
+                                "{\"ok\":false,\"code\":\"origin_not_allowed\",\"error\":\"Opening Windows Sound Panel is restricted to official origins.\"}",
+                                corsOrigin
+                            );
+                            return;
+                        }
+                        string token = headers.ContainsKey("X-Gamepadly-Token") ? headers["X-Gamepadly-Token"] : "";
+                        if (!_security.ValidateSessionToken(token, normalizedOrigin, originClass))
+                        {
+                            WriteHttp(ns, "401 Unauthorized", "application/json", "{\"ok\":false,\"code\":\"invalid_token\",\"error\":\"Valid session token required\"}", corsOrigin);
                             return;
                         }
                         if (!_security.TryAcquireSoundPanelRateLimit())
                         {
-                            WriteHttp(ns, "429 Too Many Requests", "application/json", "{\"error\":\"Please wait a few seconds before opening again\"}", origin);
+                            WriteHttp(ns, "429 Too Many Requests", "application/json", "{\"ok\":false,\"code\":\"rate_limited\",\"error\":\"Please wait a few seconds before opening again\"}", corsOrigin);
                             return;
                         }
                         try { Process.Start("control.exe", "mmsys.cpl,,0"); } catch { }
-                        WriteHttp(ns, "200 OK", "application/json", "{\"ok\":true}", origin);
+                        WriteHttp(ns, "200 OK", "application/json", "{\"ok\":true}", corsOrigin);
                         return;
                     }
 
-                    WriteHttp(ns, "404 Not Found", "application/json", "{\"error\":\"Not Found\"}", origin);
+                    WriteHttp(ns, "404 Not Found", "application/json", "{\"ok\":false,\"code\":\"not_found\",\"error\":\"Not Found\"}", corsOrigin);
                 }
             }
             catch
@@ -325,7 +567,7 @@ namespace GamepadlyLink
             }
         }
 
-        private void HandleWebSocket(NetworkStream ns, string wsKey, string requestedDevice)
+        private void HandleWebSocket(TcpClient client, NetworkStream ns, string wsKey, string requestedDevice, string normalizedOrigin)
         {
             // Keep long-lived audio stream open while AudioWorklet stays silent between haptics
             ns.ReadTimeout = Timeout.Infinite;
@@ -353,17 +595,24 @@ namespace GamepadlyLink
                 var target = WasapiHelper.SelectEndpoint(requestedDevice);
                 if (target == null)
                 {
-                    byte[] err = EncodeWsFrame(0x01, Encoding.UTF8.GetBytes("{\"type\":\"error\",\"message\":\"DualSense USB audio endpoint not found.\"}"));
+                    byte[] err = EncodeWsFrame(0x01, Encoding.UTF8.GetBytes("{\"type\":\"error\",\"code\":\"dualsense_audio_not_found\",\"message\":\"DualSense USB audio endpoint not found.\"}"));
                     ns.Write(err, 0, err.Length);
                     return;
                 }
 
+                ActiveWasapiStream previousStream = null;
+                TcpClient previousClient = null;
                 lock (_streamLock)
                 {
-                    if (_activeStream != null) { _activeStream.Dispose(); _activeStream = null; }
+                    previousStream = _activeStream;
+                    previousClient = _activeStreamClient;
                     localStream = new ActiveWasapiStream(target, _syncSystemVolumeGetter);
                     _activeStream = localStream;
+                    _activeStreamOrigin = normalizedOrigin;
+                    _activeStreamClient = client;
                 }
+                if (previousStream != null) { try { previousStream.Dispose(); } catch { } }
+                if (previousClient != null && previousClient != client) { try { previousClient.Close(); } catch { } }
 
                 string readyJson = string.Format(
                     "{{\"type\":\"ready\",\"id\":\"{0}\",\"name\":\"{1}\",\"channels\":{2},\"sampleRate\":{3},\"bufferFrames\":{4},\"eventDriven\":{5},\"syncSystemVolume\":{6}}}",
@@ -447,6 +696,8 @@ namespace GamepadlyLink
                     {
                         _activeStream.Dispose();
                         _activeStream = null;
+                        _activeStreamOrigin = null;
+                        _activeStreamClient = null;
                     }
                 }
             }
@@ -456,10 +707,18 @@ namespace GamepadlyLink
         {
             _running = false;
             try { if (_listener != null) _listener.Stop(); } catch { }
+            ActiveWasapiStream toDispose = null;
+            TcpClient clientToClose = null;
             lock (_streamLock)
             {
-                if (_activeStream != null) { _activeStream.Dispose(); _activeStream = null; }
+                toDispose = _activeStream;
+                clientToClose = _activeStreamClient;
+                _activeStream = null;
+                _activeStreamOrigin = null;
+                _activeStreamClient = null;
             }
+            if (toDispose != null) { try { toDispose.Dispose(); } catch { } }
+            if (clientToClose != null) { try { clientToClose.Close(); } catch { } }
         }
     }
 }

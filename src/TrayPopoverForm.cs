@@ -32,6 +32,12 @@ namespace GamepadlyLink
         public int SampleRate;
         public string DeviceName;
         public bool HasActiveStream;
+        public string ActiveStreamOrigin;
+
+        // protocol/v1.1 third-party Origin authorization state
+        public List<AuthorizedOriginEntry> AuthorizedOrigins;
+        public bool ShowingSitesView;
+        public int SitesScrollOffset;
 
         // Update telemetry
         public PopoverUpdateState UpdateState;
@@ -41,7 +47,8 @@ namespace GamepadlyLink
     internal static class TrayPopoverRenderer
     {
         public const float LogicalWidth = 348f;
-        public const float LogicalHeight = 412f;
+        public const float LogicalHeight = 450f;
+        public const int VisibleSiteRows = 4;
 
         // Brand palette (matches gamepadly.com Apple iOS Light theme)
         private static readonly Color BgWhite = Color.FromArgb(255, 255, 255);       // #FFFFFF
@@ -53,7 +60,9 @@ namespace GamepadlyLink
         private static readonly Color BrandBlue = Color.FromArgb(0, 122, 255);       // #007AFF
         private static readonly Color BrandBlueHover = Color.FromArgb(0, 102, 214);  // #0066D6
         private static readonly Color BrandBlueSoft = Color.FromArgb(234, 243, 255); // #EAF3FF
+        private static readonly Color BrandBlueSoftHover = Color.FromArgb(218, 234, 255);
         private static readonly Color GreenDot = Color.FromArgb(52, 199, 89);        // #34C759
+        private static readonly Color GreenSoft = Color.FromArgb(232, 248, 238);     // #E8F8EE
         private static readonly Color GreenInk = Color.FromArgb(26, 127, 55);        // #1A7F37
         private static readonly Color AmberDot = Color.FromArgb(255, 149, 0);        // #FF9500
         private static readonly Color AmberSoft = Color.FromArgb(255, 244, 229);     // #FFF4E5
@@ -69,6 +78,7 @@ namespace GamepadlyLink
             public string Id;
             public RectangleF Rect;
             public bool HandCursor;
+            public string Tooltip;
         }
 
         private static string T(PopoverViewState st, string zh, string en)
@@ -82,6 +92,22 @@ namespace GamepadlyLink
         }
 
         public static List<HitTarget> Render(
+            Graphics g,
+            PopoverViewState st,
+            float scale,
+            float originX,
+            float originY,
+            string hoveredId,
+            bool forPreviewExport)
+        {
+            if (st.ShowingSitesView)
+            {
+                return RenderSitesView(g, st, scale, originX, originY, hoveredId, forPreviewExport);
+            }
+            return RenderMainView(g, st, scale, originX, originY, hoveredId, forPreviewExport);
+        }
+
+        private static List<HitTarget> RenderMainView(
             Graphics g,
             PopoverViewState st,
             float scale,
@@ -115,8 +141,6 @@ namespace GamepadlyLink
             using (var fBtnRegular = new Font(fontFam, 12f * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fSmall = new Font(fontFam, 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fSmallBold = new Font(fontFam, 11.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var fChip = new Font(fontFam, 11f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var fChipBold = new Font(fontFam, 11f * s, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var fMono = new Font("Consolas", 11f * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fMonoBold = new Font("Consolas", 11f * s, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
@@ -223,11 +247,11 @@ namespace GamepadlyLink
                     g.DrawString(T(st, "Windows 声音面板", "Sound Panel"), fBtnRegular, bSecBtn, secondaryBtn, sfCenter);
 
                 // =========================================================================
-                // 4. PREFERENCES & UPDATES (Clean aligned rows)
+                // 4. PREFERENCES, AUTHORIZED SITES & UPDATES (Clean aligned 38px rows)
                 // =========================================================================
                 DrawLine(g, sx(18), sy(200), sx(330), sy(200), BorderHairline, Math.Max(1f, s));
 
-                // Row 1: Scalable Language Selector (Dropdown button — ready for many locales)
+                // Row 1 (y=208): Language Selector
                 using (var bInk = new SolidBrush(InkPrimary))
                     g.DrawString(T(st, "界面语言", "Language"), fBody, bInk, rect(18, 208, 130, 36), sfLeft);
 
@@ -254,47 +278,65 @@ namespace GamepadlyLink
 
                 DrawDropdownChevrons(g, new RectangleF(langBtnRect.Right - sw(18), langBtnRect.Y + sw(6), sw(10), sw(16)), langHovered ? InkPrimary : InkSecondary, s);
 
-                // Row 2: Sync Controller Speaker with Windows System Volume (Ch0/Ch1 only; VCM Ch2/Ch3 stays 100%)
+                // Row 2 (y=246): Sync Controller Speaker with Windows System Volume
                 RectangleF syncRowHit = rect(18, 246, 312, 36);
                 hits.Add(new HitTarget { Id = "toggle_sync_volume", Rect = syncRowHit, HandCursor = true });
                 using (var bInk = new SolidBrush(InkPrimary))
                     g.DrawString(T(st, "手柄喇叭跟随系统音量", "Sync Speaker with System"), fBody, bInk, rect(18, 246, 260, 36), sfLeft);
 
-                RectangleF syncTrack = rect(292, 253, 38, 22);
-                FillRoundedRect(g, syncTrack, sw(11), st.SyncSystemVolume ? GreenDot : BorderHairline);
-                float syncKnobD = sw(18);
-                float syncKnobX = st.SyncSystemVolume ? (syncTrack.Right - syncKnobD - sw(2)) : (syncTrack.Left + sw(2));
-                RectangleF syncKnobRect = new RectangleF(syncKnobX, syncTrack.Y + sw(2), syncKnobD, syncKnobD);
-                using (var bKnobShadow = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
-                    g.FillEllipse(bKnobShadow, new RectangleF(syncKnobRect.X, syncKnobRect.Y + sw(1), syncKnobRect.Width, syncKnobRect.Height));
-                using (var bWhite = new SolidBrush(Color.White))
-                    g.FillEllipse(bWhite, syncKnobRect);
+                DrawToggleSwitch(g, rect(292, 253, 38, 22), st.SyncSystemVolume, s);
 
-                // Row 3: Auto-check on Startup toggle
+                // Row 3 (y=284): Auto-check on Startup toggle
                 RectangleF autoRowHit = rect(18, 284, 312, 36);
                 hits.Add(new HitTarget { Id = "toggle_auto_update", Rect = autoRowHit, HandCursor = true });
                 using (var bInk = new SolidBrush(InkPrimary))
                     g.DrawString(T(st, "启动时自动检查更新", "Auto-check Updates"), fBody, bInk, rect(18, 284, 236, 36), sfLeft);
 
-                RectangleF toggleTrack = rect(292, 291, 38, 22);
-                FillRoundedRect(g, toggleTrack, sw(11), st.AutoCheckUpdates ? GreenDot : BorderHairline);
-                float knobD = sw(18);
-                float knobX = st.AutoCheckUpdates ? (toggleTrack.Right - knobD - sw(2)) : (toggleTrack.Left + sw(2));
-                RectangleF knobRect = new RectangleF(knobX, toggleTrack.Y + sw(2), knobD, knobD);
-                using (var bKnobShadow = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
-                    g.FillEllipse(bKnobShadow, new RectangleF(knobRect.X, knobRect.Y + sw(1), knobRect.Width, knobRect.Height));
-                using (var bWhite = new SolidBrush(Color.White))
-                    g.FillEllipse(bWhite, knobRect);
+                DrawToggleSwitch(g, rect(292, 291, 38, 22), st.AutoCheckUpdates, s);
 
-                // Row 4: Version & Check / Install Update Button (aligned with Language dropdown above)
+                // Row 4 (y=322): Authorized Third-Party Sites (protocol/v1.1)
+                int siteCount = st.AuthorizedOrigins != null ? st.AuthorizedOrigins.Count : 0;
+                RectangleF sitesRowHit = rect(18, 322, 312, 36);
+                hits.Add(new HitTarget { Id = "open_sites_view", Rect = sitesRowHit, HandCursor = true });
+                using (var bInk = new SolidBrush(InkPrimary))
+                    g.DrawString(T(st, "已授权网站", "Authorized Sites"), fBody, bInk, rect(18, 322, 160, 36), sfLeft);
+
+                string sitesBtnText;
+                if (siteCount == 0)
+                    sitesBtnText = T(st, "仅官方站点", "Official Only");
+                else
+                    sitesBtnText = string.Format(T(st, "{0} 个第三方", siteCount == 1 ? "{0} site" : "{0} sites"), siteCount);
+
+                Font sitesBtnFont = siteCount > 0 ? fSmallBold : fSmall;
+                SizeF sitesTextSz = g.MeasureString(sitesBtnText, sitesBtnFont, new SizeF(10000f, 1000f), sfLeft);
+                float sitesBtnW = Math.Max(sw(106), Math.Min(sw(164), sitesTextSz.Width + sw(32)));
+                RectangleF sitesBtnRect = new RectangleF(sx(330) - sitesBtnW, sy(326), sitesBtnW, sw(28));
+
+                bool sitesHovered = (hoveredId == "open_sites_view");
+                Color sitesBg = siteCount > 0
+                    ? (sitesHovered ? BrandBlueSoftHover : BrandBlueSoft)
+                    : (sitesHovered ? HoverStrong : BgSubtle);
+                Color sitesBorder = siteCount > 0 ? Color.FromArgb(196, 223, 255) : BorderHairline;
+                Color sitesInk = siteCount > 0 ? BrandBlue : InkSecondary;
+
+                FillRoundedRect(g, sitesBtnRect, sw(8), sitesBg);
+                DrawRoundedRect(g, sitesBtnRect, sw(8), sitesBorder, Math.Max(1f, s));
+
+                RectangleF sitesTextRect = new RectangleF(sitesBtnRect.X + sw(10), sitesBtnRect.Y, sitesBtnRect.Width - sw(24), sitesBtnRect.Height);
+                using (var bSites = new SolidBrush(sitesInk))
+                    g.DrawString(sitesBtnText, sitesBtnFont, bSites, sitesTextRect, sfLeft);
+
+                DrawRightChevron(g, new RectangleF(sitesBtnRect.Right - sw(16), sitesBtnRect.Y + sw(7), sw(8), sw(14)), sitesInk, s);
+
+                // Row 5 (y=360): Version & Check / Install Update Button
                 string verLabel = T(st, "当前版本", "Version");
                 SizeF verLabelSz = g.MeasureString(verLabel, fBody, new SizeF(10000f, 1000f), sfLeft);
                 using (var bInk = new SolidBrush(InkPrimary))
-                    g.DrawString(verLabel, fBody, bInk, rect(18, 322, 96, 36), sfLeft);
+                    g.DrawString(verLabel, fBody, bInk, rect(18, 360, 96, 36), sfLeft);
 
                 string curVerText = "v" + (st.AppVersion ?? SecurityPolicy.AppVersion);
                 using (var bMuted = new SolidBrush(InkMuted))
-                    g.DrawString(curVerText, fMono, bMuted, new RectangleF(sx(18) + verLabelSz.Width + sw(6), sy(323), sw(86), sw(34)), sfLeft);
+                    g.DrawString(curVerText, fMono, bMuted, new RectangleF(sx(18) + verLabelSz.Width + sw(6), sy(361), sw(86), sw(34)), sfLeft);
 
                 bool updInteractive = st.UpdateState != PopoverUpdateState.Checking && st.UpdateState != PopoverUpdateState.Downloading;
                 string updBtnText;
@@ -332,7 +374,7 @@ namespace GamepadlyLink
                 }
 
                 float updBtnW = Math.Max(sw(106), g.MeasureString(updBtnText, updBtnFont, new SizeF(10000f, 1000f), sfCenter).Width + sw(22));
-                RectangleF updBtnRect = new RectangleF(sx(330) - updBtnW, sy(326), updBtnW, sw(28));
+                RectangleF updBtnRect = new RectangleF(sx(330) - updBtnW, sy(364), updBtnW, sw(28));
                 if (updInteractive)
                 {
                     hits.Add(new HitTarget { Id = "check_update", Rect = updBtnRect, HandCursor = true });
@@ -345,10 +387,10 @@ namespace GamepadlyLink
                 // =========================================================================
                 // 5. BOTTOM FOOTER: Single Clean Quit Action
                 // =========================================================================
-                DrawLine(g, sx(18), sy(366), sx(330), sy(366), BorderHairline, Math.Max(1f, s));
+                DrawLine(g, sx(18), sy(404), sx(330), sy(404), BorderHairline, Math.Max(1f, s));
 
                 string quitLabel = T(st, "退出 Gamepadly Link", "Quit Gamepadly Link");
-                RectangleF quitRect = rect(18, 374, 312, 28);
+                RectangleF quitRect = rect(18, 412, 312, 28);
                 hits.Add(new HitTarget { Id = "quit", Rect = quitRect, HandCursor = true });
                 if (hoveredId == "quit")
                 {
@@ -369,8 +411,274 @@ namespace GamepadlyLink
             return hits;
         }
 
+        private static List<HitTarget> RenderSitesView(
+            Graphics g,
+            PopoverViewState st,
+            float scale,
+            float originX,
+            float originY,
+            string hoveredId,
+            bool forPreviewExport)
+        {
+            var hits = new List<HitTarget>();
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = forPreviewExport
+                ? TextRenderingHint.AntiAliasGridFit
+                : TextRenderingHint.ClearTypeGridFit;
+
+            float s = scale;
+            Func<float, float> sx = (v) => originX + v * s;
+            Func<float, float> sy = (v) => originY + v * s;
+            Func<float, float> sw = (v) => v * s;
+            Func<float, float, float, float, RectangleF> rect = (x, y, w, h) => new RectangleF(sx(x), sy(y), sw(w), sw(h));
+
+            RectangleF rootRect = rect(0, 0, LogicalWidth, LogicalHeight);
+            using (var bgBrush = new SolidBrush(BgWhite)) g.FillRectangle(bgBrush, rootRect);
+
+            string fontFam = UiFontFamily(st.IsZh);
+            using (var fTitle = new Font(fontFam, 14f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var fBack = new Font(fontFam, 12f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var fSmall = new Font(fontFam, 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var fSmallBold = new Font(fontFam, 11.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var fTiny = new Font(fontFam, 10.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var fTinyBold = new Font(fontFam, 10.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var fMono = new Font("Consolas", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var fMonoBold = new Font("Consolas", 11.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            using (var sfWrapCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                // Header
+                hits.Add(new HitTarget { Id = "drag_header", Rect = rect(88, 0, LogicalWidth - 134f, 56f), HandCursor = false });
+
+                RectangleF backRect = rect(14, 15, 68, 28);
+                hits.Add(new HitTarget { Id = "sites_back", Rect = backRect, HandCursor = true });
+                if (hoveredId == "sites_back")
+                {
+                    FillRoundedRect(g, backRect, sw(8), HoverSoft);
+                }
+                DrawLeftChevron(g, new RectangleF(backRect.X + sw(8), backRect.Y + sw(7), sw(8), sw(14)), BrandBlue, s);
+                using (var bBlue = new SolidBrush(BrandBlue))
+                    g.DrawString(T(st, "返回", "Back"), fBack, bBlue, new RectangleF(backRect.X + sw(18), backRect.Y, backRect.Width - sw(20), backRect.Height), sfLeft);
+
+                using (var bInk = new SolidBrush(InkPrimary))
+                    g.DrawString(T(st, "已授权网站", "Authorized Sites"), fTitle, bInk, rect(86, 15, 176, 28), sfCenter);
+
+                RectangleF closeRect = rect(304, 16, 26, 26);
+                hits.Add(new HitTarget { Id = "close", Rect = closeRect, HandCursor = true });
+                if (hoveredId == "close")
+                {
+                    using (var bHov = new SolidBrush(HoverSoft)) g.FillEllipse(bHov, closeRect);
+                }
+                DrawCloseGlyph(g, closeRect, hoveredId == "close" ? InkPrimary : InkMuted, s);
+
+                DrawLine(g, sx(18), sy(56), sx(330), sy(56), BorderHairline, Math.Max(1f, s));
+
+                // Built-in Official Site card
+                RectangleF officialCard = rect(18, 66, 312, 46);
+                FillRoundedRect(g, officialCard, sw(10), BgSubtle);
+
+                string builtInBadge = T(st, "内置官方", "Built-in");
+                SizeF biSz = g.MeasureString(builtInBadge, fTinyBold, new SizeF(10000f, 1000f), sfCenter);
+                float biW = biSz.Width + sw(14);
+                RectangleF biRect = new RectangleF(sx(318) - biW, sy(79), biW, sw(20));
+                FillRoundedRect(g, biRect, sw(10), GreenSoft);
+                using (var bGreen = new SolidBrush(GreenInk))
+                    g.DrawString(builtInBadge, fTinyBold, bGreen, biRect, sfCenter);
+
+                float offTextW = biRect.Left - sx(34);
+                using (var bInk = new SolidBrush(InkPrimary))
+                    g.DrawString("https://gamepadly.com", fMonoBold, bInk, new RectangleF(sx(28), sy(72), offTextW, sw(17)), sfLeft);
+                using (var bSec = new SolidBrush(InkSecondary))
+                    g.DrawString(T(st, "官方主站（始终免确认放行）", "Official origin (always trusted)"), fTiny, bSec, new RectangleF(sx(28), sy(91), offTextW, sw(15)), sfLeft);
+
+                // Section label + paging controls if needed
+                List<AuthorizedOriginEntry> list = st.AuthorizedOrigins ?? new List<AuthorizedOriginEntry>();
+                int total = list.Count;
+                int maxOffset = Math.Max(0, total - VisibleSiteRows);
+                int offset = Math.Max(0, Math.Min(st.SitesScrollOffset, maxOffset));
+
+                using (var bMuted = new SolidBrush(InkMuted))
+                {
+                    string secHeader = string.Format(T(st, "第三方授权（{0}）", "Third-Party Access ({0})"), total);
+                    g.DrawString(secHeader, fTinyBold, bMuted, rect(18, 122, 200, 18), sfLeft);
+                }
+
+                if (total > VisibleSiteRows)
+                {
+                    int endIdx = Math.Min(total, offset + VisibleSiteRows);
+                    string pageLabel = (offset + 1) + "-" + endIdx + " / " + total;
+                    using (var bMuted = new SolidBrush(InkMuted))
+                        g.DrawString(pageLabel, fTiny, bMuted, rect(216, 122, 68, 18), sfCenter);
+
+                    RectangleF upRect = rect(286, 121, 20, 20);
+                    RectangleF dnRect = rect(310, 121, 20, 20);
+                    if (offset > 0)
+                    {
+                        hits.Add(new HitTarget { Id = "sites_scroll_up", Rect = upRect, HandCursor = true });
+                        FillRoundedRect(g, upRect, sw(6), hoveredId == "sites_scroll_up" ? HoverStrong : BgSubtle);
+                        using (var bInk = new SolidBrush(InkPrimary)) g.DrawString("▲", fTiny, bInk, upRect, sfCenter);
+                    }
+                    else
+                    {
+                        FillRoundedRect(g, upRect, sw(6), BgSubtle);
+                        using (var bDis = new SolidBrush(BorderHairline)) g.DrawString("▲", fTiny, bDis, upRect, sfCenter);
+                    }
+
+                    if (offset < maxOffset)
+                    {
+                        hits.Add(new HitTarget { Id = "sites_scroll_down", Rect = dnRect, HandCursor = true });
+                        FillRoundedRect(g, dnRect, sw(6), hoveredId == "sites_scroll_down" ? HoverStrong : BgSubtle);
+                        using (var bInk = new SolidBrush(InkPrimary)) g.DrawString("▼", fTiny, bInk, dnRect, sfCenter);
+                    }
+                    else
+                    {
+                        FillRoundedRect(g, dnRect, sw(6), BgSubtle);
+                        using (var bDis = new SolidBrush(BorderHairline)) g.DrawString("▼", fTiny, bDis, dnRect, sfCenter);
+                    }
+                }
+
+                // Site list or empty state
+                if (total == 0)
+                {
+                    RectangleF emptyCard = rect(18, 152, 312, 118);
+                    FillRoundedRect(g, emptyCard, sw(12), BgSubtle);
+                    using (var bInk = new SolidBrush(InkPrimary))
+                        g.DrawString(T(st, "暂无已授权的第三方网站", "No third-party sites authorized"), fSmallBold, bInk, rect(30, 174, 288, 22), sfCenter);
+                    using (var bSec = new SolidBrush(InkSecondary))
+                        g.DrawString(
+                            T(st, "当外部网站或本地开发页面首次请求连接时，\nGamepadly Link 会弹出托盘确认窗。",
+                              "When an external site or local dev server requests\naccess, Gamepadly Link will prompt in the tray."),
+                            fTiny,
+                            bSec,
+                            rect(30, 200, 288, 44),
+                            sfWrapCenter
+                        );
+                }
+                else
+                {
+                    float rowY = 148f;
+                    const float rowH = 54f;
+                    const float rowGap = 6f;
+
+                    int visibleCount = Math.Min(VisibleSiteRows, total - offset);
+                    for (int i = 0; i < visibleCount; i++)
+                    {
+                        AuthorizedOriginEntry entry = list[offset + i];
+                        RectangleF rowRect = rect(18, rowY, 312, rowH);
+                        FillRoundedRect(g, rowRect, sw(10), BgWhite);
+                        DrawRoundedRect(g, rowRect, sw(10), BorderHairline, Math.Max(1f, s));
+
+                        string revokeId = "revoke_origin:" + entry.Origin;
+                        RectangleF revokeRect = rect(264, rowY + 14f, 56, 26);
+                        hits.Add(new HitTarget { Id = revokeId, Rect = revokeRect, HandCursor = true });
+
+                        bool revHover = (hoveredId == revokeId);
+                        FillRoundedRect(g, revokeRect, sw(7), revHover ? QuitHoverBg : BgSubtle);
+                        DrawRoundedRect(g, revokeRect, sw(7), revHover ? Color.FromArgb(255, 196, 194) : BorderHairline, Math.Max(1f, s));
+                        using (var bRev = new SolidBrush(revHover ? QuitHoverInk : InkPrimary))
+                            g.DrawString(T(st, "撤销", "Revoke"), fTinyBold, bRev, revokeRect, sfCenter);
+
+                        // Full origin tooltip target across left side of row
+                        RectangleF originRect = new RectangleF(sx(28), sy(rowY + 8f), revokeRect.Left - sx(34), sw(18));
+                        hits.Add(new HitTarget { Id = "site_info:" + entry.Origin, Rect = originRect, HandCursor = false, Tooltip = entry.Origin });
+
+                        using (var bInk = new SolidBrush(InkPrimary))
+                            g.DrawString(entry.Origin, fMono, bInk, originRect, sfLeft);
+
+                        // Status pills below Origin
+                        float pillX = sx(28);
+                        float pillY = sy(rowY + 30f);
+
+                        string scopeText = entry.IsRemembered
+                            ? T(st, "已记住", "Saved")
+                            : T(st, "仅本次", "This session");
+                        Color scopeBg = entry.IsRemembered ? BrandBlueSoft : BgSubtle;
+                        Color scopeInk = entry.IsRemembered ? BrandBlue : InkSecondary;
+                        pillX = DrawMiniPill(g, pillX, pillY, scopeText, fTiny, scopeBg, scopeInk, s) + sw(6);
+
+                        if (entry.IsLocalDev)
+                        {
+                            pillX = DrawMiniPill(g, pillX, pillY, T(st, "本地开发", "Local Dev"), fTiny, AmberSoft, AmberInk, s) + sw(6);
+                        }
+
+                        if (!string.IsNullOrEmpty(st.ActiveStreamOrigin) &&
+                            string.Equals(st.ActiveStreamOrigin, entry.Origin, StringComparison.Ordinal))
+                        {
+                            DrawMiniPill(g, pillX, pillY, T(st, "连接中", "Active"), fTinyBold, GreenSoft, GreenInk, s);
+                        }
+
+                        rowY += rowH + rowGap;
+                    }
+                }
+
+                // Footer
+                DrawLine(g, sx(18), sy(404), sx(330), sy(404), BorderHairline, Math.Max(1f, s));
+
+                RectangleF footerRect = rect(18, 412, 312, 28);
+                if (total > 0)
+                {
+                    hits.Add(new HitTarget { Id = "revoke_all_origins", Rect = footerRect, HandCursor = true });
+                    if (hoveredId == "revoke_all_origins")
+                    {
+                        FillRoundedRect(g, footerRect, sw(8), QuitHoverBg);
+                    }
+                    using (var bRevAll = new SolidBrush(hoveredId == "revoke_all_origins" ? QuitHoverInk : InkSecondary))
+                        g.DrawString(T(st, "撤销全部第三方授权", "Revoke All Third-Party Sites"), fSmall, bRevAll, footerRect, sfCenter);
+                }
+                else
+                {
+                    hits.Add(new HitTarget { Id = "sites_back", Rect = footerRect, HandCursor = true });
+                    if (hoveredId == "sites_back")
+                    {
+                        FillRoundedRect(g, footerRect, sw(8), HoverSoft);
+                    }
+                    using (var bBackFooter = new SolidBrush(BrandBlue))
+                        g.DrawString(T(st, "返回控制面板", "Back to Control Panel"), fSmall, bBackFooter, footerRect, sfCenter);
+                }
+            }
+
+            if (!forPreviewExport)
+            {
+                using (var p = new Pen(BorderHairline, 1f))
+                {
+                    g.DrawRectangle(p, 0, 0, rootRect.Width - 1f, rootRect.Height - 1f);
+                }
+            }
+
+            return hits;
+        }
+
+        private static float DrawMiniPill(Graphics g, float x, float y, string text, Font font, Color bg, Color fg, float s)
+        {
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                SizeF sz = g.MeasureString(text, font, new SizeF(10000f, 1000f), sf);
+                float w = sz.Width + 10f * s;
+                float h = 16f * s;
+                RectangleF r = new RectangleF(x, y, w, h);
+                FillRoundedRect(g, r, 8f * s, bg);
+                using (var b = new SolidBrush(fg)) g.DrawString(text, font, b, r, sf);
+                return r.Right;
+            }
+        }
+
+        private static void DrawToggleSwitch(Graphics g, RectangleF track, bool isOn, float s)
+        {
+            FillRoundedRect(g, track, 11f * s, isOn ? GreenDot : BorderHairline);
+            float knobD = 18f * s;
+            float knobX = isOn ? (track.Right - knobD - 2f * s) : (track.Left + 2f * s);
+            RectangleF knobRect = new RectangleF(knobX, track.Y + 2f * s, knobD, knobD);
+            using (var bKnobShadow = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
+                g.FillEllipse(bKnobShadow, new RectangleF(knobRect.X, knobRect.Y + 1f * s, knobRect.Width, knobRect.Height));
+            using (var bWhite = new SolidBrush(Color.White))
+                g.FillEllipse(bWhite, knobRect);
+        }
+
         /// <summary>
-        /// Renders a crisp edge-to-edge 2x Retina PNG (696x692) using the exact live GDI+ renderer,
+        /// Renders a crisp edge-to-edge 2x Retina PNG using the exact live GDI+ renderer,
         /// with no baked shadow so web/docs containers apply clean native CSS elevation.
         /// </summary>
         public static void RenderPreviewPng(string outputPath, bool isZh)
@@ -392,6 +700,54 @@ namespace GamepadlyLink
                 SampleRate = 48000,
                 DeviceName = "Speakers (DualSense Wireless Controller)",
                 HasActiveStream = true,
+                ActiveStreamOrigin = "https://gamepadly.com",
+                AuthorizedOrigins = new List<AuthorizedOriginEntry>(),
+                ShowingSitesView = false,
+                SitesScrollOffset = 0,
+                UpdateState = PopoverUpdateState.Idle,
+                AvailableVersion = ""
+            };
+
+            string dir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            using (var bmp = new Bitmap(panelW, panelH, PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(BgWhite);
+                Render(g, showcase, scale, 0f, 0f, null, true);
+                bmp.Save(outputPath, ImageFormat.Png);
+            }
+        }
+
+        public static void RenderSitesPreviewPng(string outputPath, bool isZh)
+        {
+            const float scale = 2.0f;
+            int panelW = (int)Math.Round(LogicalWidth * scale);
+            int panelH = (int)Math.Round(LogicalHeight * scale);
+
+            var showcase = new PopoverViewState
+            {
+                IsZh = isZh,
+                LanguageMode = isZh ? AppSettings.LangZh : AppSettings.LangEn,
+                SyncSystemVolume = true,
+                AutoCheckUpdates = true,
+                AppVersion = SecurityPolicy.AppVersion,
+                IsDevBuild = false,
+                HasDevice = true,
+                Channels = 4,
+                SampleRate = 48000,
+                DeviceName = "Speakers (DualSense Wireless Controller)",
+                HasActiveStream = true,
+                ActiveStreamOrigin = "https://gamepadly.github.io",
+                AuthorizedOrigins = new List<AuthorizedOriginEntry>
+                {
+                    new AuthorizedOriginEntry { Origin = "https://gamepadly.github.io", IsRemembered = true, IsLocalDev = false },
+                    new AuthorizedOriginEntry { Origin = "http://127.0.0.1:5173", IsRemembered = true, IsLocalDev = true },
+                    new AuthorizedOriginEntry { Origin = "https://demo.example.dev", IsRemembered = false, IsLocalDev = false }
+                },
+                ShowingSitesView = true,
+                SitesScrollOffset = 0,
                 UpdateState = PopoverUpdateState.Idle,
                 AvailableVersion = ""
             };
@@ -420,7 +776,7 @@ namespace GamepadlyLink
             using (var p = new Pen(color, width)) g.DrawLine(p, x1, y1, x2, y2);
         }
 
-        private static void FillRoundedRect(Graphics g, RectangleF r, float radius, Color color)
+        internal static void FillRoundedRect(Graphics g, RectangleF r, float radius, Color color)
         {
             using (GraphicsPath path = RoundedRect(r, radius))
             using (var b = new SolidBrush(color))
@@ -429,7 +785,7 @@ namespace GamepadlyLink
             }
         }
 
-        private static void DrawRoundedRect(Graphics g, RectangleF r, float radius, Color color, float width)
+        internal static void DrawRoundedRect(Graphics g, RectangleF r, float radius, Color color, float width)
         {
             using (GraphicsPath path = RoundedRect(r, radius))
             using (var p = new Pen(color, width))
@@ -458,7 +814,7 @@ namespace GamepadlyLink
         /// <summary>
         /// Draws the official Gamepadly v5.1 blue squircle app icon directly from exact 512x512 coordinates.
         /// </summary>
-        private static void DrawBrandAppIcon(Graphics g, RectangleF dst, float cornerRadius)
+        internal static void DrawBrandAppIcon(Graphics g, RectangleF dst, float cornerRadius)
         {
             FillRoundedRect(g, dst, cornerRadius, BrandBlue);
 
@@ -510,7 +866,6 @@ namespace GamepadlyLink
             float cy = box.Y + box.Height / 2f;
             using (var p = new Pen(color, 1.35f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
             {
-                // Subtle Apple-style up/down selector chevrons
                 g.DrawLines(p, new[]
                 {
                     new PointF(cx - 2.6f * s, cy - 1.6f * s),
@@ -526,7 +881,37 @@ namespace GamepadlyLink
             }
         }
 
-        private static void DrawCloseGlyph(Graphics g, RectangleF box, Color color, float s)
+        private static void DrawRightChevron(Graphics g, RectangleF box, Color color, float s)
+        {
+            float cx = box.X + box.Width / 2f;
+            float cy = box.Y + box.Height / 2f;
+            using (var p = new Pen(color, 1.45f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLines(p, new[]
+                {
+                    new PointF(cx - 2.0f * s, cy - 3.6f * s),
+                    new PointF(cx + 2.0f * s, cy),
+                    new PointF(cx - 2.0f * s, cy + 3.6f * s)
+                });
+            }
+        }
+
+        private static void DrawLeftChevron(Graphics g, RectangleF box, Color color, float s)
+        {
+            float cx = box.X + box.Width / 2f;
+            float cy = box.Y + box.Height / 2f;
+            using (var p = new Pen(color, 1.65f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLines(p, new[]
+                {
+                    new PointF(cx + 2.2f * s, cy - 4.0f * s),
+                    new PointF(cx - 2.2f * s, cy),
+                    new PointF(cx + 2.2f * s, cy + 4.0f * s)
+                });
+            }
+        }
+
+        internal static void DrawCloseGlyph(Graphics g, RectangleF box, Color color, float s)
         {
             float cx = box.X + box.Width / 2f;
             float cy = box.Y + box.Height / 2f;
@@ -565,12 +950,16 @@ namespace GamepadlyLink
         private readonly Func<PopoverViewState> _stateProvider;
         private readonly Action<string> _onAction;
         private readonly System.Windows.Forms.Timer _refreshTimer;
+        private readonly ToolTip _toolTip;
 
         private List<TrayPopoverRenderer.HitTarget> _hits = new List<TrayPopoverRenderer.HitTarget>();
         private string _hoveredId;
+        private string _lastTooltip;
         private float _scale = 1f;
         private int _lastDeactivateTick;
         private int _suppressAutoHideDepth;
+        private bool _showingSitesView;
+        private int _sitesScrollOffset;
 
         public TrayPopoverForm(Func<PopoverViewState> stateProvider, Action<string> onAction)
         {
@@ -593,6 +982,7 @@ namespace GamepadlyLink
             );
             DoubleBuffered = true;
 
+            _toolTip = new ToolTip { InitialDelay = 450, ReshowDelay = 150, AutoPopDelay = 6000 };
             _refreshTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             _refreshTimer.Tick += (s, e) =>
             {
@@ -627,6 +1017,24 @@ namespace GamepadlyLink
 
         public void BeginModalDialog() { _suppressAutoHideDepth++; }
         public void EndModalDialog() { if (_suppressAutoHideDepth > 0) _suppressAutoHideDepth--; }
+
+        public void OpenSitesView()
+        {
+            _showingSitesView = true;
+            _sitesScrollOffset = 0;
+            _hoveredId = null;
+            Invalidate();
+        }
+
+        public void CloseSitesView()
+        {
+            _showingSitesView = false;
+            _sitesScrollOffset = 0;
+            _hoveredId = null;
+            _toolTip.SetToolTip(this, "");
+            _lastTooltip = null;
+            Invalidate();
+        }
 
         public void UpdateScaledSize()
         {
@@ -679,25 +1087,21 @@ namespace GamepadlyLink
 
             if (wa.Top > bounds.Top && anchorScreenPoint.Y <= wa.Top + gap)
             {
-                // Top taskbar: center below clicked tray icon
                 x = anchorScreenPoint.X - Width / 2;
                 y = wa.Top + gap;
             }
             else if (wa.Left > bounds.Left && anchorScreenPoint.X <= wa.Left + gap)
             {
-                // Left taskbar: align right of clicked tray icon
                 x = wa.Left + gap;
                 y = anchorScreenPoint.Y - Height / 2;
             }
             else if (wa.Right < bounds.Right && anchorScreenPoint.X >= wa.Right - gap)
             {
-                // Right taskbar: align left of clicked tray icon
                 x = wa.Right - Width - gap;
                 y = anchorScreenPoint.Y - Height / 2;
             }
             else
             {
-                // Standard bottom taskbar (or tray overflow): center directly above clicked tray icon
                 x = anchorScreenPoint.X - Width / 2;
                 y = wa.Bottom - Height - gap;
             }
@@ -738,6 +1142,10 @@ namespace GamepadlyLink
         {
             _refreshTimer.Stop();
             _hoveredId = null;
+            _showingSitesView = false;
+            _sitesScrollOffset = 0;
+            _toolTip.SetToolTip(this, "");
+            _lastTooltip = null;
             if (Visible) Hide();
         }
 
@@ -770,16 +1178,55 @@ namespace GamepadlyLink
         {
             if (keyData == Keys.Escape)
             {
-                HidePopover();
+                if (_showingSitesView)
+                {
+                    CloseSitesView();
+                }
+                else
+                {
+                    HidePopover();
+                }
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!_showingSitesView) return;
+            if (e.Delta > 0)
+            {
+                ScrollSites(-1);
+            }
+            else if (e.Delta < 0)
+            {
+                ScrollSites(1);
+            }
+        }
+
+        private void ScrollSites(int delta)
+        {
+            PopoverViewState st = _stateProvider();
+            int total = (st != null && st.AuthorizedOrigins != null) ? st.AuthorizedOrigins.Count : 0;
+            int maxOffset = Math.Max(0, total - TrayPopoverRenderer.VisibleSiteRows);
+            int next = Math.Max(0, Math.Min(_sitesScrollOffset + delta, maxOffset));
+            if (next != _sitesScrollOffset)
+            {
+                _sitesScrollOffset = next;
+                Invalidate();
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             PopoverViewState st = _stateProvider();
+            st.ShowingSitesView = _showingSitesView;
+            int total = st.AuthorizedOrigins != null ? st.AuthorizedOrigins.Count : 0;
+            int maxOffset = Math.Max(0, total - TrayPopoverRenderer.VisibleSiteRows);
+            if (_sitesScrollOffset > maxOffset) _sitesScrollOffset = maxOffset;
+            st.SitesScrollOffset = _sitesScrollOffset;
             _hits = TrayPopoverRenderer.Render(e.Graphics, st, _scale, 0f, 0f, _hoveredId, false);
         }
 
@@ -789,6 +1236,14 @@ namespace GamepadlyLink
             TrayPopoverRenderer.HitTarget hit = FindHit(e.Location);
             string nextHover = (hit != null && hit.HandCursor) ? hit.Id : null;
             Cursor = (hit != null && hit.HandCursor) ? Cursors.Hand : Cursors.Default;
+
+            string tip = (hit != null && !string.IsNullOrEmpty(hit.Tooltip)) ? hit.Tooltip : "";
+            if (!string.Equals(tip, _lastTooltip ?? "", StringComparison.Ordinal))
+            {
+                _lastTooltip = tip;
+                _toolTip.SetToolTip(this, tip);
+            }
+
             if (nextHover != _hoveredId)
             {
                 _hoveredId = nextHover;
@@ -822,6 +1277,30 @@ namespace GamepadlyLink
                 return;
             }
 
+            if (hit.Id == "open_sites_view")
+            {
+                OpenSitesView();
+                return;
+            }
+
+            if (hit.Id == "sites_back")
+            {
+                CloseSitesView();
+                return;
+            }
+
+            if (hit.Id == "sites_scroll_up")
+            {
+                ScrollSites(-1);
+                return;
+            }
+
+            if (hit.Id == "sites_scroll_down")
+            {
+                ScrollSites(1);
+                return;
+            }
+
             if (hit.HandCursor)
             {
                 _onAction(hit.Id);
@@ -845,6 +1324,7 @@ namespace GamepadlyLink
             if (disposing)
             {
                 _refreshTimer.Dispose();
+                _toolTip.Dispose();
             }
             base.Dispose(disposing);
         }
