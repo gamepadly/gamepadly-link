@@ -58,6 +58,21 @@ namespace GamepadlyLink
 
         public void ReadFrames(float[] dest, int framesRequested, int outChannels)
         {
+            float unity = 1f;
+            ReadFrames(dest, framesRequested, outChannels, ref unity, 1f);
+        }
+
+        /// <summary>
+        /// Reads interleaved 4ch frames while smoothly scaling ONLY speaker channels (Ch0/Ch1)
+        /// toward <paramref name="targetSpeakerGain"/> so VCM haptics (Ch2/Ch3) stay at full fidelity.
+        /// </summary>
+        public void ReadFrames(float[] dest, int framesRequested, int outChannels, ref float currentSpeakerGain, float targetSpeakerGain)
+        {
+            const float smoothAlpha = 0.004f; // ~5ms exponential ramp @ 48 kHz (zipper-free volume transitions)
+            float clampedTarget = targetSpeakerGain;
+            if (float.IsNaN(clampedTarget) || float.IsInfinity(clampedTarget) || clampedTarget < 0f) clampedTarget = 0f;
+            else if (clampedTarget > 1f) clampedTarget = 1f;
+
             lock (_lock)
             {
                 int availFrames = _count / 4;
@@ -65,8 +80,13 @@ namespace GamepadlyLink
 
                 for (int f = 0; f < toRead; f++)
                 {
-                    float c0 = SafeClamp(_buf[_readPos]); _readPos = (_readPos + 1) % _buf.Length;
-                    float c1 = SafeClamp(_buf[_readPos]); _readPos = (_readPos + 1) % _buf.Length;
+                    float diff = clampedTarget - currentSpeakerGain;
+                    if (Math.Abs(diff) < 0.0002f) currentSpeakerGain = clampedTarget;
+                    else currentSpeakerGain += diff * smoothAlpha;
+                    float spkGain = currentSpeakerGain;
+
+                    float c0 = SafeClamp(_buf[_readPos]) * spkGain; _readPos = (_readPos + 1) % _buf.Length;
+                    float c1 = SafeClamp(_buf[_readPos]) * spkGain; _readPos = (_readPos + 1) % _buf.Length;
                     float c2 = SafeClamp(_buf[_readPos]); _readPos = (_readPos + 1) % _buf.Length;
                     float c3 = SafeClamp(_buf[_readPos]); _readPos = (_readPos + 1) % _buf.Length;
                     _count -= 4;
@@ -89,6 +109,12 @@ namespace GamepadlyLink
                     {
                         dest[b + 0] = (c0 + c1) * 0.5f;
                     }
+                }
+
+                // Keep gain synced during idle silence so the first transient plays at exact system volume
+                if (toRead < framesRequested)
+                {
+                    currentSpeakerGain = clampedTarget;
                 }
 
                 int zeroStart = toRead * outChannels;

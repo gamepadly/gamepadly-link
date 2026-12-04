@@ -14,6 +14,7 @@ namespace GamepadlyLink
         private readonly string _settingsPath;
         private string _language = LangAuto;
         private bool _autoCheckUpdates = true;
+        private bool _syncSystemVolume = true;
 
         public AppSettings(string settingsPath)
         {
@@ -30,6 +31,12 @@ namespace GamepadlyLink
         {
             get { return _autoCheckUpdates; }
             set { _autoCheckUpdates = value; }
+        }
+
+        public bool SyncSystemVolume
+        {
+            get { return _syncSystemVolume; }
+            set { _syncSystemVolume = value; }
         }
 
         public bool IsZh
@@ -84,6 +91,14 @@ namespace GamepadlyLink
                             settings._autoCheckUpdates = parsed;
                         }
                     }
+                    else if (key == "syncsystemvolume")
+                    {
+                        bool parsed;
+                        if (bool.TryParse(val, out parsed))
+                        {
+                            settings._syncSystemVolume = parsed;
+                        }
+                    }
                 }
             }
             catch
@@ -106,7 +121,8 @@ namespace GamepadlyLink
                 string content =
                     "# Gamepadly Link user preferences\r\n" +
                     "language=" + _language + "\r\n" +
-                    "autoCheckUpdates=" + (_autoCheckUpdates ? "true" : "false") + "\r\n";
+                    "autoCheckUpdates=" + (_autoCheckUpdates ? "true" : "false") + "\r\n" +
+                    "syncSystemVolume=" + (_syncSystemVolume ? "true" : "false") + "\r\n";
 
                 string tmpPath = _settingsPath + ".tmp";
                 File.WriteAllText(tmpPath, content, new UTF8Encoding(false));

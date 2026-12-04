@@ -21,6 +21,7 @@ namespace GamepadlyLink
     {
         public bool IsZh;
         public string LanguageMode; // "auto", "zh", "en"
+        public bool SyncSystemVolume;
         public bool AutoCheckUpdates;
         public string AppVersion;
         public bool IsDevBuild;
@@ -40,7 +41,7 @@ namespace GamepadlyLink
     internal static class TrayPopoverRenderer
     {
         public const float LogicalWidth = 348f;
-        public const float LogicalHeight = 374f;
+        public const float LogicalHeight = 412f;
 
         // Brand palette (matches gamepadly.com Apple iOS Light theme)
         private static readonly Color BgWhite = Color.FromArgb(255, 255, 255);       // #FFFFFF
@@ -253,13 +254,29 @@ namespace GamepadlyLink
 
                 DrawDropdownChevrons(g, new RectangleF(langBtnRect.Right - sw(18), langBtnRect.Y + sw(6), sw(10), sw(16)), langHovered ? InkPrimary : InkSecondary, s);
 
-                // Row 2: Auto-check on Startup toggle
-                RectangleF autoRowHit = rect(18, 246, 312, 36);
+                // Row 2: Sync Controller Speaker with Windows System Volume (Ch0/Ch1 only; VCM Ch2/Ch3 stays 100%)
+                RectangleF syncRowHit = rect(18, 246, 312, 36);
+                hits.Add(new HitTarget { Id = "toggle_sync_volume", Rect = syncRowHit, HandCursor = true });
+                using (var bInk = new SolidBrush(InkPrimary))
+                    g.DrawString(T(st, "手柄喇叭跟随系统音量", "Sync Speaker with System"), fBody, bInk, rect(18, 246, 260, 36), sfLeft);
+
+                RectangleF syncTrack = rect(292, 253, 38, 22);
+                FillRoundedRect(g, syncTrack, sw(11), st.SyncSystemVolume ? GreenDot : BorderHairline);
+                float syncKnobD = sw(18);
+                float syncKnobX = st.SyncSystemVolume ? (syncTrack.Right - syncKnobD - sw(2)) : (syncTrack.Left + sw(2));
+                RectangleF syncKnobRect = new RectangleF(syncKnobX, syncTrack.Y + sw(2), syncKnobD, syncKnobD);
+                using (var bKnobShadow = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
+                    g.FillEllipse(bKnobShadow, new RectangleF(syncKnobRect.X, syncKnobRect.Y + sw(1), syncKnobRect.Width, syncKnobRect.Height));
+                using (var bWhite = new SolidBrush(Color.White))
+                    g.FillEllipse(bWhite, syncKnobRect);
+
+                // Row 3: Auto-check on Startup toggle
+                RectangleF autoRowHit = rect(18, 284, 312, 36);
                 hits.Add(new HitTarget { Id = "toggle_auto_update", Rect = autoRowHit, HandCursor = true });
                 using (var bInk = new SolidBrush(InkPrimary))
-                    g.DrawString(T(st, "启动时自动检查更新", "Auto-check Updates"), fBody, bInk, rect(18, 246, 236, 36), sfLeft);
+                    g.DrawString(T(st, "启动时自动检查更新", "Auto-check Updates"), fBody, bInk, rect(18, 284, 236, 36), sfLeft);
 
-                RectangleF toggleTrack = rect(292, 253, 38, 22);
+                RectangleF toggleTrack = rect(292, 291, 38, 22);
                 FillRoundedRect(g, toggleTrack, sw(11), st.AutoCheckUpdates ? GreenDot : BorderHairline);
                 float knobD = sw(18);
                 float knobX = st.AutoCheckUpdates ? (toggleTrack.Right - knobD - sw(2)) : (toggleTrack.Left + sw(2));
@@ -269,15 +286,15 @@ namespace GamepadlyLink
                 using (var bWhite = new SolidBrush(Color.White))
                     g.FillEllipse(bWhite, knobRect);
 
-                // Row 3: Version & Check / Install Update Button (aligned with Language dropdown above)
+                // Row 4: Version & Check / Install Update Button (aligned with Language dropdown above)
                 string verLabel = T(st, "当前版本", "Version");
                 SizeF verLabelSz = g.MeasureString(verLabel, fBody, new SizeF(10000f, 1000f), sfLeft);
                 using (var bInk = new SolidBrush(InkPrimary))
-                    g.DrawString(verLabel, fBody, bInk, rect(18, 284, 96, 36), sfLeft);
+                    g.DrawString(verLabel, fBody, bInk, rect(18, 322, 96, 36), sfLeft);
 
                 string curVerText = "v" + (st.AppVersion ?? SecurityPolicy.AppVersion);
                 using (var bMuted = new SolidBrush(InkMuted))
-                    g.DrawString(curVerText, fMono, bMuted, new RectangleF(sx(18) + verLabelSz.Width + sw(6), sy(285), sw(86), sw(34)), sfLeft);
+                    g.DrawString(curVerText, fMono, bMuted, new RectangleF(sx(18) + verLabelSz.Width + sw(6), sy(323), sw(86), sw(34)), sfLeft);
 
                 bool updInteractive = st.UpdateState != PopoverUpdateState.Checking && st.UpdateState != PopoverUpdateState.Downloading;
                 string updBtnText;
@@ -315,7 +332,7 @@ namespace GamepadlyLink
                 }
 
                 float updBtnW = Math.Max(sw(106), g.MeasureString(updBtnText, updBtnFont, new SizeF(10000f, 1000f), sfCenter).Width + sw(22));
-                RectangleF updBtnRect = new RectangleF(sx(330) - updBtnW, sy(288), updBtnW, sw(28));
+                RectangleF updBtnRect = new RectangleF(sx(330) - updBtnW, sy(326), updBtnW, sw(28));
                 if (updInteractive)
                 {
                     hits.Add(new HitTarget { Id = "check_update", Rect = updBtnRect, HandCursor = true });
@@ -328,10 +345,10 @@ namespace GamepadlyLink
                 // =========================================================================
                 // 5. BOTTOM FOOTER: Single Clean Quit Action
                 // =========================================================================
-                DrawLine(g, sx(18), sy(328), sx(330), sy(328), BorderHairline, Math.Max(1f, s));
+                DrawLine(g, sx(18), sy(366), sx(330), sy(366), BorderHairline, Math.Max(1f, s));
 
                 string quitLabel = T(st, "退出 Gamepadly Link", "Quit Gamepadly Link");
-                RectangleF quitRect = rect(18, 336, 312, 28);
+                RectangleF quitRect = rect(18, 374, 312, 28);
                 hits.Add(new HitTarget { Id = "quit", Rect = quitRect, HandCursor = true });
                 if (hoveredId == "quit")
                 {
@@ -366,6 +383,7 @@ namespace GamepadlyLink
             {
                 IsZh = isZh,
                 LanguageMode = isZh ? AppSettings.LangZh : AppSettings.LangEn,
+                SyncSystemVolume = true,
                 AutoCheckUpdates = true,
                 AppVersion = SecurityPolicy.AppVersion,
                 IsDevBuild = false,

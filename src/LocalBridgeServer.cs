@@ -18,16 +18,23 @@ namespace GamepadlyLink
 
         private readonly int _port;
         private readonly SecurityPolicy _security;
+        private readonly Func<bool> _syncSystemVolumeGetter;
         private TcpListener _listener;
         private volatile bool _running;
         private int _activeClients;
         private readonly object _streamLock = new object();
         private ActiveWasapiStream _activeStream;
 
-        public LocalBridgeServer(int port)
+        public LocalBridgeServer(int port, Func<bool> syncSystemVolumeGetter = null)
         {
             _port = port;
             _security = new SecurityPolicy(port);
+            _syncSystemVolumeGetter = syncSystemVolumeGetter;
+        }
+
+        private bool IsSyncSystemVolumeEnabled()
+        {
+            return _syncSystemVolumeGetter == null || _syncSystemVolumeGetter();
         }
 
         public bool HasActiveStream
@@ -255,7 +262,7 @@ namespace GamepadlyLink
                             ns,
                             "200 OK",
                             "application/json; charset=utf-8",
-                            "{\"ok\":true,\"version\":\"" + SecurityPolicy.AppVersion + "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion + ",\"platform\":\"win32\",\"name\":\"Gamepadly Link\"}",
+                            "{\"ok\":true,\"version\":\"" + SecurityPolicy.AppVersion + "\",\"protocolVersion\":" + SecurityPolicy.ProtocolVersion + ",\"platform\":\"win32\",\"name\":\"Gamepadly Link\",\"syncSystemVolume\":" + (IsSyncSystemVolumeEnabled() ? "true" : "false") + "}",
                             origin
                         );
                         return;
@@ -354,18 +361,19 @@ namespace GamepadlyLink
                 lock (_streamLock)
                 {
                     if (_activeStream != null) { _activeStream.Dispose(); _activeStream = null; }
-                    localStream = new ActiveWasapiStream(target);
+                    localStream = new ActiveWasapiStream(target, _syncSystemVolumeGetter);
                     _activeStream = localStream;
                 }
 
                 string readyJson = string.Format(
-                    "{{\"type\":\"ready\",\"id\":\"{0}\",\"name\":\"{1}\",\"channels\":{2},\"sampleRate\":{3},\"bufferFrames\":{4},\"eventDriven\":{5}}}",
+                    "{{\"type\":\"ready\",\"id\":\"{0}\",\"name\":\"{1}\",\"channels\":{2},\"sampleRate\":{3},\"bufferFrames\":{4},\"eventDriven\":{5},\"syncSystemVolume\":{6}}}",
                     JsonUtil.Escape(target.Id),
                     JsonUtil.Escape(target.Name),
                     localStream.Channels,
                     localStream.SampleRate,
                     localStream.BufferFrames,
-                    localStream.EventDriven ? "true" : "false"
+                    localStream.EventDriven ? "true" : "false",
+                    localStream.SyncSystemVolumeEnabled ? "true" : "false"
                 );
                 byte[] readyFrame = EncodeWsFrame(0x01, Encoding.UTF8.GetBytes(readyJson));
                 ns.Write(readyFrame, 0, readyFrame.Length);

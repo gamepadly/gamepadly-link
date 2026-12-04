@@ -186,7 +186,7 @@ namespace GamepadlyLink
 
                 try
                 {
-                    using (var server = new LocalBridgeServer(5178))
+                    using (var server = new LocalBridgeServer(5178, () => settings.SyncSystemVolume))
                     {
                         server.Start();
 
@@ -274,6 +274,7 @@ namespace GamepadlyLink
                                 {
                                     IsZh = settings.IsZh,
                                     LanguageMode = settings.Language,
+                                    SyncSystemVolume = settings.SyncSystemVolume,
                                     AutoCheckUpdates = settings.AutoCheckUpdates,
                                     AppVersion = SecurityPolicy.AppVersion,
                                     IsDevBuild = isDevBuild,
@@ -556,6 +557,12 @@ namespace GamepadlyLink
                                             Point anchor = popover.GetHitAnchorBottomLeft("open_lang_picker");
                                             langPickerPopup.Show(popover, anchor);
                                         }
+                                    }
+                                    else if (actionId == "toggle_sync_volume")
+                                    {
+                                        settings.SyncSystemVolume = !settings.SyncSystemVolume;
+                                        settings.Save();
+                                        refreshUi();
                                     }
                                     else if (actionId == "toggle_auto_update")
                                     {

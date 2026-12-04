@@ -192,9 +192,11 @@ namespace GamepadlyLink
     {
         private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
         private static readonly Guid IID_IAudioRenderClient = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
+        private static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
 
         private readonly FloatRingBuffer _ring;
         private readonly int _maxBacklogFloats;
+        private readonly Func<bool> _syncSystemVolumeGetter;
         private volatile bool _running;
         private IntPtr _wakeEvent = IntPtr.Zero;
         private readonly Thread _renderThread;
@@ -204,10 +206,24 @@ namespace GamepadlyLink
         public int SampleRate { get; private set; }
         public uint BufferFrames { get; private set; }
         public bool EventDriven { get; private set; }
+        public bool SyncSystemVolumeEnabled { get { return _syncSystemVolumeGetter == null || _syncSystemVolumeGetter(); } }
 
-        public ActiveWasapiStream(EndpointInfo target)
+        private static float ComputeSpeakerGainFromSystemVolume(float scalar, bool muted)
+        {
+            if (muted || scalar <= 0.001f) return 0f;
+            if (scalar >= 0.999f) return 1f;
+            // Matches Windows Core Audio perceptual volume taper (~-11 dB @ 50%, ~-26 dB @ 20%, ~-37 dB @ 10%)
+            // while remaining strictly bounded in [0, 1] across all DAC/headset hardware dB ranges.
+            double curved = Math.Pow((double)scalar, 1.85);
+            if (double.IsNaN(curved) || curved <= 0.0) return 0f;
+            if (curved >= 1.0) return 1f;
+            return (float)curved;
+        }
+
+        public ActiveWasapiStream(EndpointInfo target, Func<bool> syncSystemVolumeGetter = null)
         {
             Target = target;
+            _syncSystemVolumeGetter = syncSystemVolumeGetter;
             _ring = new FloatRingBuffer(48000); // 250ms @ 48kHz 4ch
             _maxBacklogFloats = (48000 * 70 / 1000) * 4; // 70ms cap
 
@@ -226,6 +242,108 @@ namespace GamepadlyLink
                     IAudioRenderClient renderClient = null;
                     IntPtr pMixFmt = IntPtr.Zero;
                     IntPtr hEvent = IntPtr.Zero;
+
+                    // Cached Windows default-endpoint volume tracker (STA-owned, scales Ch0/Ch1 only)
+                    string cachedDefId = "";
+                    IAudioEndpointVolume cachedDefVol = null;
+                    bool defaultIsSameAsTarget = false;
+                    float targetSpeakerGain = 1f;
+                    float currentSpeakerGain = 1f;
+                    int lastEndpointCheckTick = 0;
+                    int lastVolCheckTick = 0;
+
+                    Action releaseDefaultVol = () =>
+                    {
+                        NativeWin32.SafeReleaseCom(cachedDefVol);
+                        cachedDefVol = null;
+                        cachedDefId = "";
+                        defaultIsSameAsTarget = false;
+                    };
+
+                    Action<bool> refreshSystemSpeakerGain = (forceEndpointCheck) =>
+                    {
+                        if (!SyncSystemVolumeEnabled)
+                        {
+                            targetSpeakerGain = 1f;
+                            return;
+                        }
+
+                        int nowTick = Environment.TickCount;
+                        bool needEndpointCheck = forceEndpointCheck ||
+                            (!defaultIsSameAsTarget && cachedDefVol == null) ||
+                            unchecked((uint)(nowTick - lastEndpointCheckTick)) >= 800u;
+
+                        if (needEndpointCheck && enumerator != null)
+                        {
+                            lastEndpointCheckTick = nowTick;
+                            IMMDevice defDev = null;
+                            try
+                            {
+                                if (enumerator.GetDefaultAudioEndpoint(0, 0, out defDev) == 0 && defDev != null)
+                                {
+                                    string defId;
+                                    if (defDev.GetId(out defId) == 0 && !string.IsNullOrEmpty(defId))
+                                    {
+                                        if (!string.Equals(defId, cachedDefId, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            releaseDefaultVol();
+                                            cachedDefId = defId;
+                                            // Avoid double-attenuation if the user set DualSense itself as Windows default
+                                            if (string.Equals(defId, target.Id, StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                defaultIsSameAsTarget = true;
+                                                targetSpeakerGain = 1f;
+                                            }
+                                            else
+                                            {
+                                                object volObj = null;
+                                                Guid gVol = IID_IAudioEndpointVolume;
+                                                if (defDev.Activate(ref gVol, 23, IntPtr.Zero, out volObj) == 0 && volObj != null)
+                                                {
+                                                    cachedDefVol = (IAudioEndpointVolume)volObj;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                NativeWin32.SafeReleaseCom(defDev);
+                            }
+                        }
+
+                        if (defaultIsSameAsTarget)
+                        {
+                            targetSpeakerGain = 1f;
+                            return;
+                        }
+
+                        bool needVolCheck = forceEndpointCheck || unchecked((uint)(nowTick - lastVolCheckTick)) >= 80u;
+                        if (needVolCheck && cachedDefVol != null)
+                        {
+                            lastVolCheckTick = nowTick;
+                            try
+                            {
+                                float scalar;
+                                bool muted;
+                                if (cachedDefVol.GetMasterVolumeLevelScalar(out scalar) == 0 &&
+                                    cachedDefVol.GetMute(out muted) == 0)
+                                {
+                                    targetSpeakerGain = ComputeSpeakerGainFromSystemVolume(scalar, muted);
+                                }
+                                else
+                                {
+                                    releaseDefaultVol();
+                                }
+                            }
+                            catch
+                            {
+                                releaseDefaultVol();
+                            }
+                        }
+                    };
 
                     try
                     {
@@ -311,6 +429,11 @@ namespace GamepadlyLink
                         SampleRate = (int)fmt.nSamplesPerSec;
                         BufferFrames = bufFrames;
                         EventDriven = useEventCallback;
+
+                        // Seed initial speaker gain before first audio frame so playback starts at exact Windows volume
+                        refreshSystemSpeakerGain(true);
+                        currentSpeakerGain = targetSpeakerGain;
+
                         readyEvent.Set();
 
                         int outCh = fmt.nChannels;
@@ -324,6 +447,8 @@ namespace GamepadlyLink
                                 if (!_running) break;
                             }
 
+                            refreshSystemSpeakerGain(false);
+
                             uint padding;
                             int hrPad = audioClient.GetCurrentPadding(out padding);
                             if (hrPad != 0) break; // Device unplugged / invalidated
@@ -334,7 +459,7 @@ namespace GamepadlyLink
                                 IntPtr pData;
                                 if (renderClient.GetBuffer(avail, out pData) == 0)
                                 {
-                                    _ring.ReadFrames(renderBuf, (int)avail, outCh);
+                                    _ring.ReadFrames(renderBuf, (int)avail, outCh, ref currentSpeakerGain, targetSpeakerGain);
                                     Marshal.Copy(renderBuf, 0, pData, (int)(avail * outCh));
                                     renderClient.ReleaseBuffer(avail, 0);
                                 }
@@ -353,6 +478,7 @@ namespace GamepadlyLink
                     }
                     finally
                     {
+                        releaseDefaultVol();
                         if (pMixFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pMixFmt);
                         try { if (audioClient != null) audioClient.Stop(); } catch { }
                         _wakeEvent = IntPtr.Zero;
