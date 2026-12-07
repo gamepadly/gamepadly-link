@@ -286,11 +286,11 @@ namespace GamepadlyLink
 
                 DrawToggleSwitch(g, rect(292, 253, 38, 22), st.SyncSystemVolume, s);
 
-                // Row 3 (y=284): Auto-check on Startup toggle
+                // Row 3 (y=284): Auto-check Updates toggle
                 RectangleF autoRowHit = rect(18, 284, 312, 36);
                 hits.Add(new HitTarget { Id = "toggle_auto_update", Rect = autoRowHit, HandCursor = true });
                 using (var bInk = new SolidBrush(InkPrimary))
-                    g.DrawString(T(st, "启动时自动检查更新", "Auto-check Updates"), fBody, bInk, rect(18, 284, 236, 36), sfLeft);
+                    g.DrawString(T(st, "自动检查更新", "Auto-check Updates"), fBody, bInk, rect(18, 284, 236, 36), sfLeft);
 
                 DrawToggleSwitch(g, rect(292, 291, 38, 22), st.AutoCheckUpdates, s);
 

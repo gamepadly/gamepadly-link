@@ -66,7 +66,7 @@ namespace GamepadlyLink
     internal sealed class SecurityPolicy
     {
         public const string ProtocolVersion = "1.1";
-        public const string AppVersion = "0.4.0";
+        public const string AppVersion = "0.4.1";
 
         public const int MaxOriginLength = 256;
         public const int MaxRememberedOrigins = 64;

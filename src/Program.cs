@@ -613,10 +613,17 @@ namespace GamepadlyLink
 
                                                 if (interactive)
                                                 {
+                                                    if (settings.ShouldNotifyUpdate(res.Release.Version))
+                                                    {
+                                                        settings.LastNotifiedUpdateVersion = res.Release.Version;
+                                                        settings.Save();
+                                                    }
                                                     promptAndInstallUpdate(res.Release);
                                                 }
-                                                else
+                                                else if (settings.AutoCheckUpdates && settings.ShouldNotifyUpdate(res.Release.Version))
                                                 {
+                                                    settings.LastNotifiedUpdateVersion = res.Release.Version;
+                                                    settings.Save();
                                                     balloonTriggersUpdate = true;
                                                     tray.ShowBalloonTip(
                                                         4000,
@@ -683,6 +690,8 @@ namespace GamepadlyLink
                                     }
                                 };
 
+                                Action syncAutoUpdateTimer = null;
+
                                 Action<string> handlePopoverAction = (actionId) =>
                                 {
                                     if (actionId == "close" || actionId == "hide")
@@ -719,9 +728,15 @@ namespace GamepadlyLink
                                     }
                                     else if (actionId == "toggle_auto_update")
                                     {
-                                        settings.AutoCheckUpdates = !settings.AutoCheckUpdates;
+                                        bool wasEnabled = settings.AutoCheckUpdates;
+                                        settings.AutoCheckUpdates = !wasEnabled;
                                         settings.Save();
+                                        if (syncAutoUpdateTimer != null) syncAutoUpdateTimer();
                                         refreshUi();
+                                        if (!wasEnabled && settings.AutoCheckUpdates && availableRelease == null)
+                                        {
+                                            triggerUpdateCheck(false);
+                                        }
                                     }
                                     else if (actionId == "check_update")
                                     {
@@ -744,8 +759,29 @@ namespace GamepadlyLink
                                     }
                                 };
 
+                                using (var autoUpdateTimer = new System.Windows.Forms.Timer { Interval = 12 * 60 * 60 * 1000 })
                                 using (popover = new TrayPopoverForm(buildPopoverState, handlePopoverAction))
                                 {
+                                    autoUpdateTimer.Tick += (s, e) =>
+                                    {
+                                        if (settings.AutoCheckUpdates && !stopBg.WaitOne(0))
+                                        {
+                                            triggerUpdateCheck(false);
+                                        }
+                                    };
+                                    syncAutoUpdateTimer = () =>
+                                    {
+                                        if (settings.AutoCheckUpdates)
+                                        {
+                                            if (!autoUpdateTimer.Enabled) autoUpdateTimer.Start();
+                                        }
+                                        else
+                                        {
+                                            if (autoUpdateTimer.Enabled) autoUpdateTimer.Stop();
+                                        }
+                                    };
+                                    syncAutoUpdateTimer();
+
                                     tray.Icon = icon;
                                     refreshUi();
                                     tray.Visible = true;
@@ -796,7 +832,10 @@ namespace GamepadlyLink
                                         var startupCheck = new Thread(() =>
                                         {
                                             if (stopBg.WaitOne(5000)) return;
-                                            runOnUi(() => triggerUpdateCheck(false));
+                                            runOnUi(() =>
+                                            {
+                                                if (settings.AutoCheckUpdates) triggerUpdateCheck(false);
+                                            });
                                         });
                                         startupCheck.IsBackground = true;
                                         startupCheck.Start();
@@ -805,6 +844,7 @@ namespace GamepadlyLink
                                     Application.Run();
 
                                     stopBg.Set();
+                                    autoUpdateTimer.Stop();
                                     popover.HidePopover();
                                     tray.Visible = false;
                                 }

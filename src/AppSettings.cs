@@ -17,6 +17,7 @@ namespace GamepadlyLink
         private string _language = LangAuto;
         private bool _autoCheckUpdates = true;
         private bool _syncSystemVolume = true;
+        private string _lastNotifiedUpdateVersion = "";
         private readonly List<string> _allowedOrigins = new List<string>();
 
         public AppSettings(string settingsPath)
@@ -40,6 +41,36 @@ namespace GamepadlyLink
         {
             get { lock (_lock) { return _syncSystemVolume; } }
             set { lock (_lock) { _syncSystemVolume = value; } }
+        }
+
+        public string LastNotifiedUpdateVersion
+        {
+            get { lock (_lock) { return _lastNotifiedUpdateVersion; } }
+            set { lock (_lock) { _lastNotifiedUpdateVersion = NormalizeNotifiedVersion(value); } }
+        }
+
+        public static string NormalizeNotifiedVersion(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            int maj, min, pat;
+            return InstallManager.TryParseSemVer(raw, out maj, out min, out pat)
+                ? (maj + "." + min + "." + pat)
+                : "";
+        }
+
+        public bool ShouldNotifyUpdate(string availableVersion)
+        {
+            int maj, min, pat;
+            if (!InstallManager.TryParseSemVer(availableVersion, out maj, out min, out pat))
+            {
+                return false;
+            }
+            string last = LastNotifiedUpdateVersion;
+            if (string.IsNullOrEmpty(last))
+            {
+                return true;
+            }
+            return InstallManager.CompareVersions(availableVersion, last) > 0;
         }
 
         public List<string> GetAllowedOriginsSnapshot()
@@ -135,6 +166,10 @@ namespace GamepadlyLink
                             settings._syncSystemVolume = parsed;
                         }
                     }
+                    else if (key == "lastnotifiedupdateversion")
+                    {
+                        settings._lastNotifiedUpdateVersion = NormalizeNotifiedVersion(val);
+                    }
                     else if (key == "allowedorigin")
                     {
                         loadedOrigins.Add(val);
@@ -164,6 +199,10 @@ namespace GamepadlyLink
                     sb.Append("language=").Append(_language).Append("\r\n");
                     sb.Append("autoCheckUpdates=").Append(_autoCheckUpdates ? "true" : "false").Append("\r\n");
                     sb.Append("syncSystemVolume=").Append(_syncSystemVolume ? "true" : "false").Append("\r\n");
+                    if (!string.IsNullOrEmpty(_lastNotifiedUpdateVersion))
+                    {
+                        sb.Append("lastNotifiedUpdateVersion=").Append(_lastNotifiedUpdateVersion).Append("\r\n");
+                    }
                     for (int i = 0; i < _allowedOrigins.Count; i++)
                     {
                         sb.Append("allowedOrigin=").Append(_allowedOrigins[i]).Append("\r\n");
